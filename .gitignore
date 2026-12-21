@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Local tooling
+.superpowers/
+.idea/
+.vscode/
+*.log
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
