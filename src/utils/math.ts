@@ -1,0 +1,14 @@
+export function clamp(value: number, min: number, max: number): number {
+  if (min > max || Number.isNaN(value)) {
+    return min;
+  }
+  return Math.min(Math.max(value, min), max);
+}
+
+export function clamp01(value: number): number {
+  return clamp(value, 0, 1);
+}
+
+export function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
