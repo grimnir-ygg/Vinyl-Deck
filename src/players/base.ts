@@ -1,0 +1,894 @@
+import {
+  BoxGeometry,
+  CanvasTexture,
+  Color,
+  CylinderGeometry,
+  Group,
+  Mesh,
+  MeshBasicMaterial,
+  MeshStandardMaterial,
+  PlaneGeometry,
+  SRGBColorSpace,
+  Texture,
+  type Material,
+  type Object3D,
+  type Points,
+} from 'three';
+
+import { createCanvasSurface, type MaterialSet } from '../scene/materials';
+import { TONEARM_HEIGHT_ABOVE_RECORD } from '../scene/tonearm';
+import type { TonearmAnimator, TonearmRig } from '../scene/tonearm';
+import type { FpsCap, PlayerCommand, PlayerId, Rpm } from '../types/player';
+import type { Track } from '../types/track';
+import { clamp01, damp, positiveModulo } from '../utils/math';
+import { formatTime } from '../utils/time';
+
+// ---------------------------------------------------------------------------
+// Dimensions shared by all turntable models (scene units, Y is up)
+// ---------------------------------------------------------------------------
+
+export const PLINTH_WIDTH = 2.0;
+export const PLINTH_DEPTH = 1.8;
+export const PLINTH_HEIGHT = 0.16;
+export const PLINTH_CENTER_Y = 0.11;
+export const PLINTH_TOP = 0.19;
+export const DECK_PLATE_HEIGHT = 0.014;
+export const DECK_TOP = PLINTH_TOP + DECK_PLATE_HEIGHT;
+
+export const PLATTER_HEIGHT = 0.05;
+export const PLATTER_TOP = DECK_TOP + PLATTER_HEIGHT;
+export const PLATTER_RADIUS = 0.68;
+export const MAT_HEIGHT = 0.008;
+export const VINYL_BOTTOM = PLATTER_TOP + MAT_HEIGHT;
+export const VINYL_THICKNESS = 0.012;
+export const VINYL_TOP = VINYL_BOTTOM + VINYL_THICKNESS;
+export const VINYL_RADIUS = 0.62;
+export const TONEARM_PIVOT_Y = VINYL_TOP + TONEARM_HEIGHT_ABOVE_RECORD;
+
+export const PROGRESS_X_MIN = -0.9;
+export const PROGRESS_X_MAX = 0.34;
+export const PROGRESS_LENGTH = PROGRESS_X_MAX - PROGRESS_X_MIN;
+export const PROGRESS_CENTER_X = (PROGRESS_X_MIN + PROGRESS_X_MAX) / 2;
+export const PROGRESS_Z = 0.735;
+
+export const KEY_ROW_Z = 0.855;
+export const KEY_ROW_X: Record<PlayerCommand, number> = {
+  'play-pause': -0.85,
+  prev: -0.67,
+  next: -0.49,
+  stop: -0.31,
+  mute: -0.13,
+};
+export const RPM_33_POS = { x: 0.36, z: 0.845 };
+export const RPM_45_POS = { x: 0.52, z: 0.845 };
+export const KNOB_POS = { x: 0.8, z: 0.8 };
+
+export const DISPLAY_POS = { x: -0.73, y: DECK_TOP + 0.032, z: -0.665 };
+export const DISPLAY_TILT = 0.38;
+
+export const MAX_DT = 0.1;
+
+// ---------------------------------------------------------------------------
+// Shared scene contracts
+// ---------------------------------------------------------------------------
+
+export interface SceneView {
+  track: Track | null;
+  progress: number;
+  duration: number;
+  time: number;
+  rpm: Rpm;
+  isPlaying: boolean;
+  volume: number;
+  level: number;
+  muted: boolean;
+  fpsCap: FpsCap;
+  reducedMotion: boolean;
+}
+
+export interface CameraPose {
+  position: [number, number, number];
+  target: [number, number, number];
+  fov: number;
+}
+
+export type ControlId = PlayerCommand | 'tonearm' | 'volume' | 'rpm' | 'motor' | 'progress';
+
+export type ControlKind = 'button' | 'knob' | 'tonearm' | 'lever' | 'progress' | 'rpm';
+
+export interface PlayerAnchors {
+  lcd: CanvasTexture | null;
+  lcdCtx: CanvasRenderingContext2D | null;
+  label: CanvasTexture;
+  labelCtx: CanvasRenderingContext2D;
+  vu: CanvasTexture | null;
+  vuCtx: CanvasRenderingContext2D | null;
+  strobe: Points | null;
+  progressFill: Mesh;
+  progressBg: Mesh;
+}
+
+export interface PlayerRefs {
+  anchors: PlayerAnchors;
+  interactive: Map<string, Object3D[]>;
+  bloom: Object3D[];
+}
+
+export interface PlayerBuild {
+  readonly id: PlayerId;
+  readonly root: Group;
+  readonly refs: PlayerRefs;
+  readonly camera: CameraPose;
+  readonly hoverColor: number;
+  readonly tonearm: TonearmAnimator;
+  update(view: SceneView, dt: number): void;
+  press(controlId: ControlId): void;
+  setHover(controlId: ControlId | null): void;
+  dispose(): void;
+}
+
+export function registerControl(refs: PlayerRefs, id: ControlId, ...objects: Object3D[]): void {
+  const list = refs.interactive.get(id) ?? [];
+  for (const object of objects) {
+    object.userData.vinylControl = id;
+    list.push(object);
+  }
+  refs.interactive.set(id, list);
+}
+
+export function collectInteractiveMeshes(refs: PlayerRefs): Object3D[] {
+  const meshes: Object3D[] = [];
+  for (const list of refs.interactive.values()) {
+    for (const object of list) {
+      meshes.push(object);
+    }
+  }
+  return meshes;
+}
+
+// ---------------------------------------------------------------------------
+// Programmatic textures & text
+// ---------------------------------------------------------------------------
+
+export const UI_FONT = "'Segoe UI', 'Segoe UI Variable', Tahoma, sans-serif";
+
+export interface TextTextureOptions {
+  width?: number;
+  height?: number;
+  fontPx?: number;
+  weight?: number;
+  color?: string;
+  background?: string | null;
+  border?: string | null;
+  round?: boolean;
+  maxWidth?: number;
+  letterSpacing?: number;
+}
+
+export function createTextTexture(text: string, options: TextTextureOptions = {}): CanvasTexture {
+  const width = options.width ?? 256;
+  const height = options.height ?? 96;
+  const { canvas, ctx } = createCanvasSurface(width, height);
+  const round = options.round ?? false;
+  const background = options.background ?? null;
+
+  if (background) {
+    ctx.fillStyle = background;
+    if (round) {
+      ctx.beginPath();
+      ctx.arc(width / 2, height / 2, Math.min(width, height) / 2 - 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillRect(0, 0, width, height);
+    }
+  }
+
+  if (options.border && round) {
+    ctx.strokeStyle = options.border;
+    ctx.lineWidth = Math.max(2, width * 0.035);
+    ctx.beginPath();
+    ctx.arc(width / 2, height / 2, Math.min(width, height) / 2 - 4, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (options.border) {
+    ctx.strokeStyle = options.border;
+    ctx.lineWidth = Math.max(2, width * 0.02);
+    ctx.strokeRect(2, 2, width - 4, height - 4);
+  }
+
+  const fontPx = options.fontPx ?? 42;
+  ctx.font = `${options.weight ?? 600} ${fontPx}px ${UI_FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = options.color ?? '#e8e0d2';
+
+  let label = text;
+  const maxWidth = options.maxWidth ?? width * (round ? 0.62 : 0.86);
+  if (ctx.measureText(label).width > maxWidth) {
+    while (label.length > 1 && ctx.measureText(`${label}…`).width > maxWidth) {
+      label = label.slice(0, -1);
+    }
+    label = `${label}…`;
+  }
+  ctx.fillText(label, width / 2, height / 2 + fontPx * 0.04);
+
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+export function createFlatLabelMesh(
+  texture: Texture,
+  width: number,
+  height: number,
+  color = 0xffffff,
+): Mesh {
+  const material = new MeshBasicMaterial({
+    map: texture,
+    transparent: true,
+    depthWrite: false,
+    color,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const mesh = new Mesh(new PlaneGeometry(width, height), material);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.renderOrder = 2;
+  return mesh;
+}
+
+export function drawWrappedCenteredText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  cx: number,
+  startY: number,
+  maxWidth: number,
+  lineHeight: number,
+  maxLines: number,
+): number {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let current = '';
+
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (ctx.measureText(candidate).width <= maxWidth || !current) {
+      if (!current && ctx.measureText(word).width > maxWidth) {
+        let cut = word;
+        while (cut.length > 1 && ctx.measureText(`${cut}…`).width > maxWidth) {
+          cut = cut.slice(0, -1);
+        }
+        lines.push(`${cut}…`);
+        current = '';
+      } else {
+        current = candidate;
+      }
+    } else {
+      lines.push(current);
+      current = word;
+    }
+  }
+  if (current) {
+    lines.push(current);
+  }
+
+  const visible = lines.slice(0, maxLines);
+  if (lines.length > maxLines && visible.length > 0) {
+    let last = visible[visible.length - 1] ?? '';
+    while (last.length > 1 && ctx.measureText(`${last}…`).width > maxWidth) {
+      last = last.slice(0, -1);
+    }
+    visible[visible.length - 1] = `${last}…`;
+  }
+
+  visible.forEach((line, index) => {
+    ctx.fillText(line, cx, startY + index * lineHeight);
+  });
+  return visible.length;
+}
+
+// ---------------------------------------------------------------------------
+// Shared mechanical helpers
+// ---------------------------------------------------------------------------
+
+export class PressRegistry {
+  private readonly items = new Map<
+    string,
+    Array<{ object: Object3D; baseY: number; depth: number; age: number; active: boolean }>
+  >();
+
+  register(object: Object3D, controlId: string, depth = 0.012): void {
+    const list = this.items.get(controlId) ?? [];
+    list.push({ object, baseY: object.position.y, depth, age: 0, active: false });
+    this.items.set(controlId, list);
+  }
+
+  press(controlId: string): void {
+    const list = this.items.get(controlId);
+    if (!list) {
+      return;
+    }
+    for (const item of list) {
+      item.age = 0;
+      item.active = true;
+    }
+  }
+
+  update(dt: number): void {
+    for (const list of this.items.values()) {
+      for (const item of list) {
+        if (!item.active) {
+          continue;
+        }
+        item.age += dt;
+        const phase = Math.min(item.age / 0.18, 1);
+        const offset = Math.sin(phase * Math.PI) * item.depth;
+        item.object.position.y = item.baseY - offset;
+        if (phase >= 1) {
+          item.active = false;
+          item.object.position.y = item.baseY;
+        }
+      }
+    }
+  }
+}
+
+/** 33/45 rpm platter inertia with spin-up and run-down. */
+export class PlatterMotor {
+  angle = 0;
+  private velocity = 0;
+
+  constructor(
+    private readonly spinUpLambda = 6,
+    private readonly runDownLambda = 4,
+  ) {}
+
+  get angularVelocity(): number {
+    return this.velocity;
+  }
+
+  update(view: SceneView, dt: number): number {
+    const rpm = view.rpm === 45 ? 45 : 33;
+    const target = view.isPlaying ? (rpm * Math.PI * 2) / 60 : 0;
+    const lambda = view.isPlaying ? this.spinUpLambda : this.runDownLambda;
+    this.velocity = damp(this.velocity, target, lambda, dt);
+    if (Math.abs(this.velocity) < 0.002) {
+      this.velocity = 0;
+    }
+    this.angle = positiveModulo(this.angle + this.velocity * dt, Math.PI * 32);
+    return this.angle;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Hover highlighting
+// ---------------------------------------------------------------------------
+
+const hoverOriginals = new WeakMap<Material, { color: number; intensity: number }>();
+
+export function setControlHighlight(
+  meshes: Object3D[] | undefined,
+  active: boolean,
+  hoverColor: number,
+): void {
+  if (!meshes) {
+    return;
+  }
+  for (const root of meshes) {
+    root.traverse((object) => {
+      const mesh = object as Mesh;
+      if (!mesh.isMesh) {
+        return;
+      }
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const material of materials) {
+        if (!(material instanceof MeshStandardMaterial)) {
+          continue;
+        }
+        let original = hoverOriginals.get(material);
+        if (!original) {
+          original = { color: material.emissive.getHex(), intensity: material.emissiveIntensity };
+          hoverOriginals.set(material, original);
+        }
+        if (active) {
+          material.emissive.setHex(hoverColor);
+          material.emissiveIntensity = Math.max(original.intensity, 0.42);
+        } else {
+          material.emissive.setHex(original.color);
+          material.emissiveIntensity = original.intensity;
+        }
+      }
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Widgets built from primitives
+// ---------------------------------------------------------------------------
+
+export interface LedHandle {
+  mesh: Mesh;
+  material: MeshStandardMaterial;
+}
+
+export function createLed(color: number, radius: number, height: number): LedHandle {
+  const material = new MeshStandardMaterial({
+    color: 0x0c0c0d,
+    emissive: color,
+    emissiveIntensity: 0.06,
+    roughness: 0.28,
+    metalness: 0.1,
+  });
+  const mesh = new Mesh(new CylinderGeometry(radius * 0.78, radius, height, 20), material);
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  return { mesh, material };
+}
+
+export function setLed(material: MeshStandardMaterial, on: boolean, onIntensity = 2.4): void {
+  material.emissiveIntensity = on ? onIntensity : 0.06;
+}
+
+export interface KeyButtonOptions {
+  x: number;
+  z: number;
+  width: number;
+  depth: number;
+  height: number;
+  label: string;
+  baseMaterial: Material;
+  capColor: string;
+  textColor: string;
+  fontPx?: number;
+  round?: boolean;
+  radius?: number;
+  accentBorder?: string;
+}
+
+export interface KeyButton {
+  group: Group;
+  hit: Mesh;
+}
+
+export function createKeyButton(options: KeyButtonOptions): KeyButton {
+  const group = new Group();
+  group.position.set(options.x, DECK_TOP, options.z);
+
+  const material = (options.baseMaterial as MeshStandardMaterial).clone();
+  let hit: Mesh;
+
+  if (options.round) {
+    const radius = options.radius ?? 0.045;
+    hit = new Mesh(new CylinderGeometry(radius, radius * 1.04, options.height, 28), material);
+    hit.position.y = options.height / 2;
+    const texture = createTextTexture(options.label, {
+      width: 128,
+      height: 128,
+      round: true,
+      background: options.capColor,
+      border: options.accentBorder ?? null,
+      color: options.textColor,
+      fontPx: options.fontPx ?? 46,
+      weight: 700,
+    });
+    const label = createFlatLabelMesh(texture, radius * 1.9, radius * 1.9);
+    label.position.y = options.height + 0.0012;
+    group.add(hit, label);
+  } else {
+    hit = new Mesh(new BoxGeometry(options.width, options.height, options.depth), material);
+    hit.position.y = options.height / 2;
+    const texture = createTextTexture(options.label, {
+      width: 256,
+      height: 96,
+      background: null,
+      color: options.textColor,
+      fontPx: options.fontPx ?? 46,
+      weight: 700,
+    });
+    const label = createFlatLabelMesh(texture, options.width * 0.96, options.depth * 0.8);
+    label.position.y = options.height + 0.0012;
+    group.add(hit, label);
+  }
+
+  hit.castShadow = true;
+  hit.receiveShadow = true;
+  return { group, hit };
+}
+
+export function createBaseRefs(
+  label: { labelTexture: CanvasTexture; labelCtx: CanvasRenderingContext2D },
+  progressBar: ProgressBarHandle,
+): PlayerRefs {
+  return {
+    anchors: {
+      lcd: null,
+      lcdCtx: null,
+      label: label.labelTexture,
+      labelCtx: label.labelCtx,
+      vu: null,
+      vuCtx: null,
+      strobe: null,
+      progressFill: progressBar.fill,
+      progressBg: progressBar.bg,
+    },
+    interactive: new Map(),
+    bloom: [progressBar.fill],
+  };
+}
+
+export interface KnobHandle {
+  group: Group;
+  hit: Mesh;
+  indicatorMaterial: MeshStandardMaterial;
+}
+
+export interface KnobOptions {
+  x: number;
+  z: number;
+  radius: number;
+  height: number;
+  material: Material;
+  indicatorColor: number;
+  flatShading?: boolean;
+  segments?: number;
+}
+
+export function createKnob(options: KnobOptions): KnobHandle {
+  const group = new Group();
+  group.position.set(options.x, DECK_TOP, options.z);
+
+  const bodyMaterial = (options.material as MeshStandardMaterial).clone();
+  if (options.flatShading) {
+    bodyMaterial.flatShading = true;
+    bodyMaterial.needsUpdate = true;
+  }
+  const segments = options.segments ?? 40;
+  const body = new Mesh(
+    new CylinderGeometry(options.radius, options.radius * 1.06, options.height, segments),
+    bodyMaterial,
+  );
+  body.position.y = options.height / 2;
+  body.castShadow = true;
+  body.receiveShadow = true;
+
+  const indicatorMaterial = new MeshStandardMaterial({
+    color: 0x111111,
+    emissive: options.indicatorColor,
+    emissiveIntensity: 0.5,
+    roughness: 0.4,
+    metalness: 0,
+  });
+  const indicator = new Mesh(
+    new BoxGeometry(options.radius * 0.14, 0.005, options.radius * 0.62),
+    indicatorMaterial,
+  );
+  indicator.position.set(0, options.height + 0.0025, -options.radius * 0.55);
+  indicator.castShadow = false;
+
+  const hitMaterial = new MeshBasicMaterial({ visible: false });
+  const hit = new Mesh(
+    new CylinderGeometry(options.radius * 1.22, options.radius * 1.22, 0.12, 12),
+    hitMaterial,
+  );
+  hit.position.y = 0.05;
+
+  group.add(body, indicator, hit);
+  return { group, hit, indicatorMaterial };
+}
+
+export interface ProgressBarOptions {
+  z: number;
+  depth: number;
+  height: number;
+  slotMaterial: Material;
+  fillColor: number;
+}
+
+export interface ProgressBarHandle {
+  group: Group;
+  bg: Mesh;
+  fill: Mesh;
+  fillMaterial: MeshStandardMaterial;
+}
+
+export function createProgressBar(options: ProgressBarOptions): ProgressBarHandle {
+  const group = new Group();
+  const slotMaterial = (options.slotMaterial as MeshStandardMaterial).clone();
+  slotMaterial.color.multiplyScalar(0.45);
+
+  const y = DECK_TOP + 0.004;
+  const bg = new Mesh(
+    new BoxGeometry(PROGRESS_LENGTH, options.height, options.depth),
+    slotMaterial,
+  );
+  bg.position.set(PROGRESS_CENTER_X, y, options.z);
+  bg.receiveShadow = true;
+
+  const fillMaterial = new MeshStandardMaterial({
+    color: 0x050505,
+    emissive: options.fillColor,
+    emissiveIntensity: 1.55,
+    roughness: 0.45,
+    metalness: 0,
+  });
+  const fill = new Mesh(
+    new BoxGeometry(PROGRESS_LENGTH, options.height * 0.6, options.depth * 0.48),
+    fillMaterial,
+  );
+  fill.position.set(
+    PROGRESS_X_MIN + PROGRESS_LENGTH * 0.0005,
+    y + options.height * 0.28,
+    options.z,
+  );
+  fill.scale.x = 0.001;
+  fill.castShadow = false;
+
+  group.add(bg, fill);
+  return { group, bg, fill, fillMaterial };
+}
+
+export function setProgressFill(fill: Mesh, progress: number): void {
+  const value = Math.max(clamp01(progress), 0.001);
+  fill.scale.x = value;
+  fill.position.x = PROGRESS_X_MIN + (PROGRESS_LENGTH * value) / 2;
+}
+
+export function setProgressBar(refs: PlayerRefs, progress: number): void {
+  setProgressFill(refs.anchors.progressFill, progress);
+}
+
+/** Invisible, generously sized hit volume used for raycasting controls. */
+export function createHitVolume(geometry: BoxGeometry | CylinderGeometry): Mesh {
+  const mesh = new Mesh(geometry, new MeshBasicMaterial({ visible: false }));
+  mesh.userData.vinylHit = true;
+  return mesh;
+}
+
+// ---------------------------------------------------------------------------
+// Shared LCD screen renderer (Hi-Fi and DJ)
+// ---------------------------------------------------------------------------
+
+export interface LcdPalette {
+  background: string;
+  backgroundEdge: string;
+  ink: string;
+  softInk: string;
+  accent: string;
+  line: string;
+}
+
+export function lcdStatusText(view: SceneView): string {
+  if (view.muted) {
+    return view.isPlaying ? 'БЕЗ ЗВУКА' : 'ЗВУК ВЫКЛ';
+  }
+  if (view.isPlaying) {
+    return 'ИГРАЕТ';
+  }
+  return view.track ? 'ПАУЗА' : 'ОЖИДАНИЕ';
+}
+
+export function drawLcdScreen(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  view: SceneView,
+  palette: LcdPalette,
+  brand: string,
+): void {
+  const gradient = ctx.createLinearGradient(0, 0, 0, height);
+  gradient.addColorStop(0, palette.backgroundEdge);
+  gradient.addColorStop(0.18, palette.background);
+  gradient.addColorStop(0.86, palette.background);
+  gradient.addColorStop(1, palette.backgroundEdge);
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, width, height);
+
+  // Scanline texture, kept very light so the screen stays legible.
+  ctx.fillStyle = palette.line;
+  for (let y = 2; y < height; y += 4) {
+    ctx.fillRect(0, y, width, 1);
+  }
+
+  ctx.strokeStyle = palette.line;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(1.5, 1.5, width - 3, height - 3);
+
+  ctx.textBaseline = 'middle';
+
+  const pad = 20;
+  const fit = (text: string, maxWidth: number): string => {
+    if (ctx.measureText(text).width <= maxWidth) {
+      return text;
+    }
+    let fitted = text;
+    while (fitted.length > 1 && ctx.measureText(`${fitted}…`).width > maxWidth) {
+      fitted = fitted.slice(0, -1);
+    }
+    return `${fitted}…`;
+  };
+
+  // Row 1: device brand and selected speed.
+  ctx.textAlign = 'left';
+  ctx.font = `700 16px ${UI_FONT}`;
+  ctx.fillStyle = palette.ink;
+  ctx.fillText(brand, pad, 20);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = palette.accent;
+  ctx.fillText(view.rpm === 45 ? '45 RPM' : '33⅓ RPM', width - pad, 20);
+
+  // Row 2: transport status.
+  ctx.textAlign = 'left';
+  ctx.font = `600 15px ${UI_FONT}`;
+  ctx.fillStyle = palette.softInk;
+  ctx.fillText(lcdStatusText(view), pad, 42);
+
+  // Row 3: track title, single line, ellipsized.
+  const title = view.track?.title ?? 'Нет трека — добавьте музыку';
+  ctx.font = `700 30px ${UI_FONT}`;
+  ctx.fillStyle = palette.ink;
+  ctx.fillText(fit(title, width - pad * 2), pad, 72);
+
+  // Row 4: artist on the left, elapsed / total on the right.
+  const timeText = `${formatTime(view.time)} / ${formatTime(view.duration)}`;
+  ctx.textAlign = 'right';
+  ctx.font = `700 18px ${UI_FONT}`;
+  const timeWidth = ctx.measureText(timeText).width;
+  ctx.fillStyle = palette.accent;
+  ctx.fillText(timeText, width - pad, 99);
+
+  ctx.textAlign = 'left';
+  ctx.font = `500 17px ${UI_FONT}`;
+  ctx.fillStyle = palette.softInk;
+  ctx.fillText(fit(view.track?.artist ?? 'Vinyl Deck', width - pad * 2 - timeWidth - 16), pad, 99);
+
+  // Bottom progress strip.
+  const barX = pad;
+  const barY = height - 10;
+  const barW = width - pad * 2;
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+  ctx.fillRect(barX, barY, barW, 5);
+  ctx.fillStyle = palette.accent;
+  ctx.fillRect(barX, barY, barW * clamp01(view.progress), 5);
+
+  ctx.textAlign = 'left';
+}
+
+// ---------------------------------------------------------------------------
+// Disposal
+// ---------------------------------------------------------------------------
+
+export function disposePlayerTree(root: Object3D, shared: Set<Material | Texture>): void {
+  const geometries = new Set<{ dispose(): void }>();
+  const materials = new Set<Material>();
+  const textures = new Set<Texture>();
+
+  root.traverse((object) => {
+    const candidate = object as {
+      isMesh?: boolean;
+      isPoints?: boolean;
+      geometry?: { dispose(): void };
+      material?: Material | Material[];
+    };
+    if (!candidate.isMesh && !candidate.isPoints) {
+      return;
+    }
+    if (candidate.geometry) {
+      geometries.add(candidate.geometry);
+    }
+    const list = Array.isArray(candidate.material)
+      ? candidate.material
+      : candidate.material
+        ? [candidate.material]
+        : [];
+    for (const material of list) {
+      if (material && !shared.has(material)) {
+        materials.add(material);
+      }
+    }
+  });
+
+  for (const material of materials) {
+    for (const value of Object.values(material)) {
+      if (value instanceof Texture && !shared.has(value)) {
+        textures.add(value);
+      }
+    }
+  }
+
+  for (const geometry of geometries) {
+    geometry.dispose();
+  }
+  for (const texture of textures) {
+    texture.dispose();
+  }
+  for (const material of materials) {
+    material.dispose();
+  }
+}
+
+/** Shared helper to assemble the player build object. */
+export function makePlayerBuild(params: {
+  id: PlayerId;
+  root: Group;
+  refs: PlayerRefs;
+  camera: CameraPose;
+  hoverColor: number;
+  tonearm: TonearmAnimator;
+  update: (view: SceneView, dt: number) => void;
+  press: (controlId: ControlId) => void;
+  materials: MaterialSet;
+}): PlayerBuild {
+  return {
+    id: params.id,
+    root: params.root,
+    refs: params.refs,
+    camera: params.camera,
+    hoverColor: params.hoverColor,
+    tonearm: params.tonearm,
+    update: params.update,
+    press: params.press,
+    setHover(controlId) {
+      for (const [id, meshes] of params.refs.interactive) {
+        setControlHighlight(meshes, id === controlId, params.hoverColor);
+      }
+    },
+    dispose() {
+      disposePlayerTree(params.root, params.materials.shared);
+      params.root.clear();
+    },
+  };
+}
+
+/** Hides internal tonearm state type re-exports from player modules. */
+export type { TonearmRig };
+
+/** Creates a simple solid-colour accent material that is owned by one player. */
+export function accentMaterial(color: number, emissive = 0.4): MeshStandardMaterial {
+  return new MeshStandardMaterial({
+    color: new Color(color).multiplyScalar(0.35),
+    emissive: color,
+    emissiveIntensity: emissive,
+    roughness: 0.45,
+    metalness: 0.1,
+  });
+}
+
+/** Freezes an already positioned subtree whose transforms never animate. */
+export function freezeStatic(root: Object3D): void {
+  root.updateMatrixWorld(true);
+  root.traverse((child) => {
+    if (child === root) {
+      return;
+    }
+    child.matrixAutoUpdate = false;
+    child.updateMatrix();
+  });
+}
+
+export interface LcdHandle {
+  mesh: Mesh;
+  material: MeshBasicMaterial;
+  texture: CanvasTexture;
+  ctx: CanvasRenderingContext2D;
+}
+
+/** Flat canvas-backed screen that lies on the panel (local +Y normal). */
+export function createCanvasPanel(
+  pixelWidth: number,
+  pixelHeight: number,
+  planeWidth: number,
+  planeHeight: number,
+  brightness: [number, number, number],
+): LcdHandle {
+  const { canvas, ctx } = createCanvasSurface(pixelWidth, pixelHeight);
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  texture.anisotropy = 4;
+  const material = new MeshBasicMaterial({ map: texture });
+  material.color.setRGB(brightness[0], brightness[1], brightness[2]);
+  const mesh = new Mesh(new PlaneGeometry(planeWidth, planeHeight), material);
+  mesh.rotation.x = -Math.PI / 2;
+  return { mesh, material, texture, ctx };
+}
