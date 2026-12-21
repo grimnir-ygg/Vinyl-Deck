@@ -1,7 +1,8 @@
 export const AUDIO_EXTENSIONS = ['mp3', 'wav', 'ogg', 'flac'] as const;
 export type AudioExtension = (typeof AUDIO_EXTENSIONS)[number];
 
-export type TrackSource = { kind: 'demo' } | { kind: 'file'; path: string };
+export type TrackSource =
+  { kind: 'demo' } | { kind: 'file'; path: string } | { kind: 'browser'; blob: Blob };
 
 export interface Track {
   id: string;
