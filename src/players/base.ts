@@ -4,6 +4,8 @@ import {
   Color,
   CylinderGeometry,
   Group,
+  LinearFilter,
+  LinearMipmapLinearFilter,
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
@@ -15,7 +17,9 @@ import {
   type Points,
 } from 'three';
 
+import { applyBoxUVs, createRoundedBox, latheProfile } from '../scene/geometry';
 import { createCanvasSurface, type MaterialSet } from '../scene/materials';
+import { createKnurlGeometry } from '../scene/parts';
 import { TONEARM_HEIGHT_ABOVE_RECORD } from '../scene/tonearm';
 import type { TonearmAnimator, TonearmRig } from '../scene/tonearm';
 import type { FpsCap, PlayerCommand, PlayerId, Rpm } from '../types/player';
@@ -213,7 +217,10 @@ export function createTextTexture(text: string, options: TextTextureOptions = {}
 
   const texture = new CanvasTexture(canvas);
   texture.colorSpace = SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = 16;
+  texture.generateMipmaps = true;
+  texture.minFilter = LinearMipmapLinearFilter;
+  texture.magFilter = LinearFilter;
   texture.needsUpdate = true;
   return texture;
 }
@@ -415,13 +422,22 @@ export interface LedHandle {
 
 export function createLed(color: number, radius: number, height: number): LedHandle {
   const material = new MeshStandardMaterial({
-    color: 0x0c0c0d,
+    color: 0x0b0b0c,
     emissive: color,
     emissiveIntensity: 0.06,
-    roughness: 0.28,
-    metalness: 0.1,
+    roughness: 0.18,
+    metalness: 0.15,
   });
-  const mesh = new Mesh(new CylinderGeometry(radius * 0.78, radius, height, 20), material);
+  const half = height / 2;
+  const profile: Array<[number, number]> = [
+    [radius * 0.98, -half],
+    [radius * 1.03, -half + height * 0.14],
+    [radius, half - radius * 0.72],
+    [radius * 0.82, half - radius * 0.28],
+    [radius * 0.45, half - radius * 0.04],
+    [0, half],
+  ];
+  const mesh = new Mesh(latheProfile(profile, 24), material);
   mesh.castShadow = false;
   mesh.receiveShadow = false;
   return { mesh, material };
@@ -445,6 +461,8 @@ export interface KeyButtonOptions {
   round?: boolean;
   radius?: number;
   accentBorder?: string;
+  /** Metal ring around a round key (33/45 buttons). */
+  ringMaterial?: Material;
 }
 
 export interface KeyButton {
@@ -461,33 +479,67 @@ export function createKeyButton(options: KeyButtonOptions): KeyButton {
 
   if (options.round) {
     const radius = options.radius ?? 0.045;
-    hit = new Mesh(new CylinderGeometry(radius, radius * 1.04, options.height, 28), material);
-    hit.position.y = options.height / 2;
+    if (options.ringMaterial) {
+      const ring = new Mesh(
+        latheProfile(
+          [
+            [radius * 1.02, 0],
+            [radius * 1.2, 0],
+            [radius * 1.27, options.height * 0.2],
+            [radius * 1.24, options.height * 0.36],
+            [radius * 1.02, options.height * 0.4],
+          ],
+          40,
+        ),
+        options.ringMaterial,
+      );
+      ring.castShadow = true;
+      ring.receiveShadow = true;
+      group.add(ring);
+    }
+    hit = new Mesh(
+      latheProfile(
+        [
+          [0, 0],
+          [radius * 0.94, 0],
+          [radius, options.height * 0.16],
+          [radius, options.height * 0.84],
+          [radius * 0.9, options.height],
+          [0, options.height],
+        ],
+        40,
+      ),
+      material,
+    );
     const texture = createTextTexture(options.label, {
-      width: 128,
-      height: 128,
+      width: 256,
+      height: 256,
       round: true,
       background: options.capColor,
       border: options.accentBorder ?? null,
       color: options.textColor,
-      fontPx: options.fontPx ?? 46,
+      fontPx: (options.fontPx ?? 46) * 2,
       weight: 700,
     });
-    const label = createFlatLabelMesh(texture, radius * 1.9, radius * 1.9);
+    const label = createFlatLabelMesh(texture, radius * 1.64, radius * 1.64);
     label.position.y = options.height + 0.0012;
     group.add(hit, label);
   } else {
-    hit = new Mesh(new BoxGeometry(options.width, options.height, options.depth), material);
+    const corner = Math.min(options.height * 0.4, 0.009);
+    const body = createRoundedBox(options.width, options.height, options.depth, corner, 3);
+    applyBoxUVs(body, 0.32);
+    hit = new Mesh(body, material);
     hit.position.y = options.height / 2;
     const texture = createTextTexture(options.label, {
-      width: 256,
-      height: 96,
+      width: 512,
+      height: 192,
       background: null,
       color: options.textColor,
-      fontPx: options.fontPx ?? 46,
+      fontPx: (options.fontPx ?? 46) * 2,
       weight: 700,
     });
-    const label = createFlatLabelMesh(texture, options.width * 0.96, options.depth * 0.8);
+    const labelWidth = options.width * 0.9;
+    const label = createFlatLabelMesh(texture, labelWidth, labelWidth * (192 / 512));
     label.position.y = options.height + 0.0012;
     group.add(hit, label);
   }
@@ -538,43 +590,108 @@ export interface KnobOptions {
 export function createKnob(options: KnobOptions): KnobHandle {
   const group = new Group();
   group.position.set(options.x, DECK_TOP, options.z);
+  const r = options.radius;
+  const h = options.height;
 
   const bodyMaterial = (options.material as MeshStandardMaterial).clone();
   if (options.flatShading) {
     bodyMaterial.flatShading = true;
     bodyMaterial.needsUpdate = true;
   }
-  const segments = options.segments ?? 40;
-  const body = new Mesh(
-    new CylinderGeometry(options.radius, options.radius * 1.06, options.height, segments),
+
+  // Turned base flange seated on the panel.
+  const flange = new Mesh(
+    latheProfile(
+      [
+        [0, 0],
+        [r * 1.18, 0],
+        [r * 1.22, h * 0.05],
+        [r * 1.18, h * 0.12],
+        [r * 1.02, h * 0.14],
+      ],
+      48,
+    ),
     bodyMaterial,
   );
-  body.position.y = options.height / 2;
-  body.castShadow = true;
-  body.receiveShadow = true;
+  flange.castShadow = true;
+  flange.receiveShadow = true;
+  group.add(flange);
+
+  if (options.flatShading) {
+    // Faceted bakelite-style knob (the «Верста» deck).
+    const body = new Mesh(
+      latheProfile(
+        [
+          [0, h * 0.12],
+          [r * 0.98, h * 0.12],
+          [r * 1.02, h * 0.3],
+          [r, h * 0.64],
+          [r * 0.84, h * 0.76],
+          [r * 0.84, h * 0.86],
+          [r * 0.94, h * 0.97],
+          [r * 0.78, h],
+          [0, h],
+        ],
+        options.segments ?? 10,
+      ),
+      bodyMaterial,
+    );
+    body.castShadow = true;
+    body.receiveShadow = true;
+    group.add(body);
+  } else {
+    const body = new Mesh(
+      latheProfile(
+        [
+          [0, h * 0.12],
+          [r * 0.94, h * 0.12],
+          [r * 0.95, h * 0.66],
+          [r * 0.86, h * 0.72],
+          [r * 0.86, h * 0.82],
+          [r * 0.95, h * 0.95],
+          [r * 0.8, h],
+          [0, h],
+        ],
+        options.segments ?? 48,
+      ),
+      bodyMaterial,
+    );
+    body.castShadow = true;
+    body.receiveShadow = true;
+    group.add(body);
+
+    const gripHeight = h * 0.52;
+    const knurl = new Mesh(
+      createKnurlGeometry({
+        radius: r * 0.965,
+        height: gripHeight,
+        ribs: 36,
+        depth: 0.007,
+        ribWidth: 0.0055,
+      }),
+      bodyMaterial,
+    );
+    knurl.position.y = h * 0.13 + gripHeight / 2;
+    knurl.castShadow = true;
+    group.add(knurl);
+  }
 
   const indicatorMaterial = new MeshStandardMaterial({
     color: 0x111111,
     emissive: options.indicatorColor,
-    emissiveIntensity: 0.5,
-    roughness: 0.4,
+    emissiveIntensity: 0.75,
+    roughness: 0.35,
     metalness: 0,
   });
-  const indicator = new Mesh(
-    new BoxGeometry(options.radius * 0.14, 0.005, options.radius * 0.62),
-    indicatorMaterial,
-  );
-  indicator.position.set(0, options.height + 0.0025, -options.radius * 0.55);
+  const indicator = new Mesh(new BoxGeometry(r * 0.14, 0.006, r * 0.66), indicatorMaterial);
+  indicator.position.set(0, h + 0.003, -r * 0.5);
   indicator.castShadow = false;
 
   const hitMaterial = new MeshBasicMaterial({ visible: false });
-  const hit = new Mesh(
-    new CylinderGeometry(options.radius * 1.22, options.radius * 1.22, 0.12, 12),
-    hitMaterial,
-  );
+  const hit = new Mesh(new CylinderGeometry(r * 1.22, r * 1.22, 0.12, 12), hitMaterial);
   hit.position.y = 0.05;
 
-  group.add(body, indicator, hit);
+  group.add(indicator, hit);
   return { group, hit, indicatorMaterial };
 }
 
@@ -595,17 +712,25 @@ export interface ProgressBarHandle {
 
 export function createProgressBar(options: ProgressBarOptions): ProgressBarHandle {
   const group = new Group();
+  const frameMaterial = (options.slotMaterial as MeshStandardMaterial).clone();
   const slotMaterial = (options.slotMaterial as MeshStandardMaterial).clone();
-  slotMaterial.color.multiplyScalar(0.45);
+  slotMaterial.color.multiplyScalar(0.22);
 
-  const y = DECK_TOP + 0.004;
-  const bg = new Mesh(
-    new BoxGeometry(PROGRESS_LENGTH, options.height, options.depth),
-    slotMaterial,
+  // Machined frame that sits proud of the panel, with a dark slot inside.
+  const frame = new Mesh(
+    createRoundedBox(PROGRESS_LENGTH + 0.056, 0.014, options.depth * 1.75, 0.005, 3),
+    frameMaterial,
   );
-  bg.position.set(PROGRESS_CENTER_X, y, options.z);
+  frame.position.set(PROGRESS_CENTER_X, DECK_TOP + 0.005, options.z);
+  frame.castShadow = true;
+  frame.receiveShadow = true;
+  group.add(frame);
+
+  const bg = new Mesh(new BoxGeometry(PROGRESS_LENGTH, 0.006, options.depth), slotMaterial);
+  bg.position.set(PROGRESS_CENTER_X, DECK_TOP + 0.0115, options.z);
   bg.receiveShadow = true;
 
+  const fillHeight = options.height * 0.62;
   const fillMaterial = new MeshStandardMaterial({
     color: 0x050505,
     emissive: options.fillColor,
@@ -614,12 +739,12 @@ export function createProgressBar(options: ProgressBarOptions): ProgressBarHandl
     metalness: 0,
   });
   const fill = new Mesh(
-    new BoxGeometry(PROGRESS_LENGTH, options.height * 0.6, options.depth * 0.48),
+    new BoxGeometry(PROGRESS_LENGTH, fillHeight, options.depth * 0.55),
     fillMaterial,
   );
   fill.position.set(
     PROGRESS_X_MIN + PROGRESS_LENGTH * 0.0005,
-    y + options.height * 0.28,
+    DECK_TOP + 0.0115 + fillHeight * 0.35,
     options.z,
   );
   fill.scale.x = 0.001;
@@ -885,8 +1010,11 @@ export function createCanvasPanel(
   const { canvas, ctx } = createCanvasSurface(pixelWidth, pixelHeight);
   const texture = new CanvasTexture(canvas);
   texture.colorSpace = SRGBColorSpace;
-  texture.anisotropy = 4;
-  const material = new MeshBasicMaterial({ map: texture });
+  texture.anisotropy = 16;
+  texture.generateMipmaps = true;
+  texture.minFilter = LinearMipmapLinearFilter;
+  texture.magFilter = LinearFilter;
+  const material = new MeshBasicMaterial({ map: texture, toneMapped: false });
   material.color.setRGB(brightness[0], brightness[1], brightness[2]);
   const mesh = new Mesh(new PlaneGeometry(planeWidth, planeHeight), material);
   mesh.rotation.x = -Math.PI / 2;

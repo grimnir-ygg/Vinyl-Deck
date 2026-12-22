@@ -4,10 +4,13 @@ import {
   GROOVE_INNER_RADIUS,
   GROOVE_OUTER_RADIUS,
   TONEARM_ANGLES,
+  TONEARM_HEIGHT_ABOVE_RECORD,
+  TONEARM_LENGTH,
   grooveAngleForProgress,
   progressForTonearmAngle,
   stylusRadiusAtAngle,
   stylusRestPosition,
+  stylusTipLocalPosition,
 } from './tonearm';
 
 describe('tonearm geometry', () => {
@@ -44,5 +47,12 @@ describe('tonearm geometry', () => {
   it('clamps progress outside 0..1', () => {
     expect(grooveAngleForProgress(-1)).toBeCloseTo(TONEARM_ANGLES.grooveStart, 6);
     expect(grooveAngleForProgress(2)).toBeCloseTo(TONEARM_ANGLES.grooveEnd, 6);
+  });
+
+  it('keeps the stylus tip at the end of the arm, one height above the record', () => {
+    const [x, y, z] = stylusTipLocalPosition();
+    expect(x).toBe(TONEARM_LENGTH);
+    expect(y).toBe(-TONEARM_HEIGHT_ABOVE_RECORD);
+    expect(z).toBe(0);
   });
 });

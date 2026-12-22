@@ -13,6 +13,7 @@ import {
 
 import { clamp, clamp01, damp, lerp, ratioToAngle } from '../utils/math';
 import type { SceneView } from '../players/base';
+import { applyBoxUVs, createRoundedBox, latheProfile } from './geometry';
 
 export const TONEARM_PIVOT_X = 0.8;
 export const TONEARM_PIVOT_Z = -0.52;
@@ -70,6 +71,11 @@ export function stylusRestPosition(): { x: number; z: number } {
   };
 }
 
+/** Stylus tip in `pitchGroup` local space: end of the arm, one lift above the record. */
+export function stylusTipLocalPosition(): [number, number, number] {
+  return [TONEARM_LENGTH, -TONEARM_HEIGHT_ABOVE_RECORD, 0];
+}
+
 // ---------------------------------------------------------------------------
 // Mesh assembly
 // ---------------------------------------------------------------------------
@@ -97,103 +103,325 @@ export interface TonearmRig {
 
 const MAX_LIFT = 0.11;
 
+function shadowed<T extends Mesh>(mesh: T, cast = true, receive = true): T {
+  mesh.castShadow = cast;
+  mesh.receiveShadow = receive;
+  return mesh;
+}
+
 export function createTonearm(options: TonearmRigOptions): TonearmRig {
   const group = new Group();
   group.name = 'tonearm';
 
-  const baseHeight = 0.028;
-  const base = new Mesh(new CylinderGeometry(0.125, 0.14, baseHeight, 36), options.baseMaterial);
-  base.position.set(TONEARM_PIVOT_X, options.baseY + baseHeight / 2, TONEARM_PIVOT_Z);
-  base.castShadow = true;
-  base.receiveShadow = true;
+  // --- Bearing base flange with hex bolts ------------------------------------
+  const baseTop = 0.024;
+  const flangeExtra = 0.004;
+  const base = new Mesh(
+    latheProfile(
+      [
+        [0, 0],
+        [0.128, 0],
+        [0.146, 0.006],
+        [0.146, 0.014],
+        [0.132, baseTop],
+        [0.086, baseTop],
+        [0.086, baseTop + flangeExtra],
+        [0, baseTop + flangeExtra],
+      ],
+      48,
+    ),
+    options.baseMaterial,
+  );
+  base.position.set(TONEARM_PIVOT_X, options.baseY, TONEARM_PIVOT_Z);
+  shadowed(base);
   group.add(base);
 
-  const collar = new Mesh(new CylinderGeometry(0.06, 0.072, 0.05, 28), options.metalMaterial);
-  collar.position.set(TONEARM_PIVOT_X, options.baseY + baseHeight + 0.025, TONEARM_PIVOT_Z);
-  collar.castShadow = true;
+  for (const angle of [0.55, 2.65, 4.75]) {
+    const bolt = new Mesh(new CylinderGeometry(0.011, 0.011, 0.007, 6), options.metalMaterial);
+    bolt.position.set(
+      TONEARM_PIVOT_X + Math.cos(angle) * 0.112,
+      options.baseY + baseTop + 0.0035,
+      TONEARM_PIVOT_Z + Math.sin(angle) * 0.112,
+    );
+    bolt.rotation.y = angle;
+    shadowed(bolt);
+    group.add(bolt);
+  }
+
+  // --- Bearing collar and pillar ---------------------------------------------
+  const collar = new Mesh(
+    latheProfile(
+      [
+        [0, 0],
+        [0.082, 0],
+        [0.082, 0.008],
+        [0.068, 0.016],
+        [0.058, 0.016],
+        [0.058, 0.034],
+        [0.07, 0.042],
+        [0.07, 0.052],
+        [0.058, 0.058],
+        [0.04, 0.058],
+        [0.04, 0.062],
+        [0, 0.062],
+      ],
+      40,
+    ),
+    options.metalMaterial,
+  );
+  collar.position.set(TONEARM_PIVOT_X, options.baseY + baseTop + flangeExtra, TONEARM_PIVOT_Z);
+  shadowed(collar);
   group.add(collar);
 
-  const pillarBottom = options.baseY + baseHeight + 0.05;
+  const pillarBottom = options.baseY + baseTop + flangeExtra + 0.062;
   const pillarHeight = Math.max(0.02, options.pivotY - pillarBottom);
   const pillar = new Mesh(
-    new CylinderGeometry(0.036, 0.044, pillarHeight, 20),
+    new CylinderGeometry(0.03, 0.036, pillarHeight, 28),
     options.metalMaterial,
   );
   pillar.position.set(TONEARM_PIVOT_X, pillarBottom + pillarHeight / 2, TONEARM_PIVOT_Z);
-  pillar.castShadow = true;
+  shadowed(pillar);
   group.add(pillar);
 
+  const pillarBand = new Mesh(new CylinderGeometry(0.041, 0.041, 0.012, 32), options.metalMaterial);
+  pillarBand.position.set(
+    TONEARM_PIVOT_X,
+    pillarBottom + Math.min(0.02, pillarHeight * 0.3),
+    TONEARM_PIVOT_Z,
+  );
+  shadowed(pillarBand);
+  group.add(pillarBand);
+
+  // --- Yaw / pitch gimbal ------------------------------------------------------
   const yawGroup = new Group();
   yawGroup.position.set(TONEARM_PIVOT_X, options.pivotY, TONEARM_PIVOT_Z);
   group.add(yawGroup);
 
+  const gimbal = new Mesh(new CylinderGeometry(0.036, 0.036, 0.104, 28), options.metalMaterial);
+  gimbal.rotation.x = Math.PI / 2;
+  shadowed(gimbal);
+  yawGroup.add(gimbal);
+
+  const gimbalCap = new Mesh(
+    latheProfile(
+      [
+        [0, 0],
+        [0.03, 0],
+        [0.032, 0.006],
+        [0.022, 0.014],
+        [0, 0.014],
+      ],
+      24,
+    ),
+    options.metalMaterial,
+  );
+  gimbalCap.position.set(0, 0.03, 0);
+  shadowed(gimbalCap);
+  yawGroup.add(gimbalCap);
+
   const pitchGroup = new Group();
   yawGroup.add(pitchGroup);
 
-  const rotateAlongX = Math.PI / 2;
+  const alongX = Math.PI / 2;
+
+  // --- Counterweight shaft, weight, scale ring, accent ring and lock screw ----
+  const shaft = new Mesh(new CylinderGeometry(0.024, 0.024, 0.3, 24), options.metalMaterial);
+  shaft.rotation.z = alongX;
+  shaft.position.set(-0.23, 0, 0);
+  shadowed(shaft);
+  pitchGroup.add(shaft);
 
   const counterweight = new Mesh(
-    new CylinderGeometry(0.08, 0.086, 0.14, 28),
+    latheProfile(
+      [
+        [0, -0.078],
+        [0.048, -0.078],
+        [0.064, -0.07],
+        [0.074, -0.05],
+        [0.074, 0.03],
+        [0.068, 0.05],
+        [0.068, 0.06],
+        [0.05, 0.068],
+        [0.03, 0.068],
+        [0.03, 0.078],
+        [0, 0.078],
+      ],
+      40,
+    ),
     options.metalMaterial,
   );
-  counterweight.rotation.z = rotateAlongX;
-  counterweight.position.set(-0.19, 0, 0);
-  counterweight.castShadow = true;
+  counterweight.rotation.z = alongX;
+  counterweight.position.set(-0.255, 0, 0);
+  shadowed(counterweight);
   pitchGroup.add(counterweight);
 
+  const scaleRing = new Mesh(
+    new CylinderGeometry(0.0762, 0.0762, 0.007, 40, 1, true),
+    options.baseMaterial,
+  );
+  scaleRing.rotation.z = alongX;
+  scaleRing.position.set(-0.2, 0, 0);
+  pitchGroup.add(scaleRing);
+
   const accentRing = new Mesh(
-    new CylinderGeometry(0.079, 0.079, 0.013, 28),
+    latheProfile(
+      [
+        [0.073, -0.008],
+        [0.077, -0.006],
+        [0.077, 0.006],
+        [0.073, 0.008],
+      ],
+      40,
+    ),
     options.accentMaterial,
   );
-  accentRing.rotation.z = rotateAlongX;
-  accentRing.position.set(-0.135, 0, 0);
-  accentRing.castShadow = true;
+  accentRing.rotation.z = alongX;
+  accentRing.position.set(-0.165, 0, 0);
+  shadowed(accentRing);
   pitchGroup.add(accentRing);
 
+  const lockScrew = new Mesh(new CylinderGeometry(0.012, 0.012, 0.012, 6), options.baseMaterial);
+  lockScrew.position.set(-0.225, 0.079, 0);
+  shadowed(lockScrew);
+  pitchGroup.add(lockScrew);
+
+  // --- Arm tube ----------------------------------------------------------------
+  const tubeEndX = 0.665;
   if (options.style === 's') {
     const curve = new CatmullRomCurve3([
-      new Vector3(-0.12, 0, 0),
-      new Vector3(0.03, 0, 0.045),
-      new Vector3(0.24, 0, 0.04),
-      new Vector3(0.48, 0, -0.028),
-      new Vector3(0.64, 0, -0.02),
-      new Vector3(0.725, 0, 0),
+      new Vector3(-0.09, 0, 0),
+      new Vector3(0.03, 0, 0.036),
+      new Vector3(0.2, 0, 0.05),
+      new Vector3(0.38, 0, 0.024),
+      new Vector3(0.52, 0, -0.02),
+      new Vector3(0.62, 0, -0.014),
+      new Vector3(tubeEndX, 0, -0.002),
     ]);
-    const tube = new Mesh(new TubeGeometry(curve, 56, 0.018, 10, false), options.tubeMaterial);
-    tube.castShadow = true;
+    const tube = new Mesh(new TubeGeometry(curve, 128, 0.0165, 16, false), options.tubeMaterial);
+    shadowed(tube);
     pitchGroup.add(tube);
+
+    const tubeCollar = new Mesh(
+      new CylinderGeometry(0.021, 0.021, 0.018, 24),
+      options.accentMaterial,
+    );
+    tubeCollar.rotation.z = alongX;
+    tubeCollar.position.set(-0.085, 0, 0);
+    shadowed(tubeCollar);
+    pitchGroup.add(tubeCollar);
   } else {
-    const tubeLength = 0.9;
-    const tube = new Mesh(new CylinderGeometry(0.019, 0.019, tubeLength, 16), options.tubeMaterial);
-    tube.rotation.z = rotateAlongX;
-    tube.position.set(-0.12 + tubeLength / 2, 0, 0);
-    tube.castShadow = true;
+    const tubeStart = -0.09;
+    const tubeLength = tubeEndX - tubeStart;
+    const tube = new Mesh(
+      new CylinderGeometry(0.0185, 0.0185, tubeLength, 28),
+      options.tubeMaterial,
+    );
+    tube.rotation.z = alongX;
+    tube.position.set(tubeStart + tubeLength / 2, 0, 0);
+    shadowed(tube);
     pitchGroup.add(tube);
+
+    const tubeBand = new Mesh(
+      new CylinderGeometry(0.023, 0.023, 0.022, 28),
+      options.accentMaterial,
+    );
+    tubeBand.rotation.z = alongX;
+    tubeBand.position.set(0.6, 0, 0);
+    shadowed(tubeBand);
+    pitchGroup.add(tubeBand);
   }
 
-  const headshell = new Mesh(new BoxGeometry(0.15, 0.03, 0.078), options.headshellMaterial);
-  headshell.position.set(TONEARM_LENGTH - 0.09, -0.006, 0);
-  headshell.castShadow = true;
+  const connector = new Mesh(
+    latheProfile(
+      [
+        [0.022, -0.016],
+        [0.031, -0.012],
+        [0.034, 0],
+        [0.034, 0.01],
+        [0.028, 0.016],
+        [0.022, 0.016],
+      ],
+      28,
+    ),
+    options.metalMaterial,
+  );
+  connector.rotation.z = -alongX;
+  connector.position.set(0.664, 0, 0);
+  shadowed(connector);
+  pitchGroup.add(connector);
+
+  // --- Headshell ---------------------------------------------------------------
+  const headshellGeometry = createRoundedBox(0.16, 0.026, 0.074, 0.007, 3);
+  applyBoxUVs(headshellGeometry, 0.25);
+  const headshell = new Mesh(headshellGeometry, options.headshellMaterial);
+  headshell.position.set(0.72, -0.002, 0);
+  shadowed(headshell);
   pitchGroup.add(headshell);
 
-  const fingerLift = new Mesh(new BoxGeometry(0.048, 0.01, 0.018), options.accentMaterial);
-  fingerLift.position.set(TONEARM_LENGTH - 0.04, 0.012, 0.05);
-  fingerLift.rotation.y = 0.4;
-  fingerLift.castShadow = true;
-  pitchGroup.add(fingerLift);
+  const headshellInlay = new Mesh(
+    createRoundedBox(0.09, 0.004, 0.05, 0.0015, 2),
+    options.headshellMaterial,
+  );
+  headshellInlay.position.set(0.7, 0.012, 0);
+  pitchGroup.add(headshellInlay);
 
-  const cartridge = new Mesh(new BoxGeometry(0.074, 0.056, 0.046), options.cartridgeMaterial);
-  cartridge.position.set(TONEARM_LENGTH - 0.086, -0.047, 0);
-  cartridge.castShadow = true;
+  const colorStripe = new Mesh(new BoxGeometry(0.03, 0.0025, 0.052), options.accentMaterial);
+  colorStripe.position.set(0.69, 0.0148, 0);
+  pitchGroup.add(colorStripe);
+
+  // Finger lift: a bent bracket beside the headshell.
+  const liftRiser = new Mesh(
+    createRoundedBox(0.014, 0.034, 0.012, 0.003, 2),
+    options.headshellMaterial,
+  );
+  liftRiser.position.set(0.765, 0.004, 0.039);
+  liftRiser.rotation.x = 0.28;
+  shadowed(liftRiser);
+  pitchGroup.add(liftRiser);
+
+  const lift = new Mesh(createRoundedBox(0.058, 0.007, 0.013, 0.003, 3), options.accentMaterial);
+  lift.position.set(0.795, 0.022, 0.049);
+  lift.rotation.y = -0.32;
+  shadowed(lift);
+  pitchGroup.add(lift);
+
+  // Two cartridge mounting screws on the headshell top.
+  for (const z of [-0.027, 0.027]) {
+    const bolt = new Mesh(new CylinderGeometry(0.0068, 0.0068, 0.005, 6), options.metalMaterial);
+    bolt.position.set(0.782, 0.015, z);
+    shadowed(bolt, true, false);
+    pitchGroup.add(bolt);
+  }
+
+  // --- Cartridge and stylus ------------------------------------------------------
+  const cartridgeGeometry = createRoundedBox(0.062, 0.052, 0.044, 0.006, 3);
+  applyBoxUVs(cartridgeGeometry, 0.2);
+  const cartridge = new Mesh(cartridgeGeometry, options.cartridgeMaterial);
+  cartridge.position.set(0.772, -0.043, 0);
+  shadowed(cartridge);
   pitchGroup.add(cartridge);
 
-  const needleHeight = 0.036;
+  const cartridgeFrontMark = new Mesh(new BoxGeometry(0.0025, 0.008, 0.03), options.accentMaterial);
+  cartridgeFrontMark.position.set(0.8045, -0.032, 0);
+  pitchGroup.add(cartridgeFrontMark);
+
+  const needleHeight = 0.039;
+  const [tipX, tipY, tipZ] = stylusTipLocalPosition();
   const stylus = new Mesh(
-    new CylinderGeometry(0.006, 0.0012, needleHeight, 10),
+    new CylinderGeometry(0.0068, 0.0018, needleHeight, 14),
     options.needleMaterial,
   );
-  stylus.position.set(TONEARM_LENGTH, -TONEARM_HEIGHT_ABOVE_RECORD + needleHeight / 2, 0);
+  stylus.position.set(tipX, tipY + needleHeight / 2, tipZ);
   pitchGroup.add(stylus);
+
+  const stylusCarrier = new Mesh(
+    new CylinderGeometry(0.0085, 0.0095, 0.008, 16),
+    options.cartridgeMaterial,
+  );
+  stylusCarrier.position.set(0.794, -0.073, 0);
+  stylusCarrier.rotation.z = 0.32;
+  shadowed(stylusCarrier, true, false);
+  pitchGroup.add(stylusCarrier);
 
   // Generous invisible grab volume covering tube, counterweight and headshell.
   const hit = new Mesh(
@@ -201,10 +429,11 @@ export function createTonearm(options: TonearmRigOptions): TonearmRig {
     new MeshBasicMaterial({ visible: false }),
   );
   hit.position.set(0.34, -0.01, 0);
+  hit.userData.vinylHit = true;
   pitchGroup.add(hit);
 
   let angle = TONEARM_ANGLES.rest;
-  let lift = 1;
+  let liftAmount = 1;
 
   return {
     group,
@@ -214,8 +443,8 @@ export function createTonearm(options: TonearmRigOptions): TonearmRig {
       yawGroup.rotation.y = next;
     },
     setLift(next) {
-      lift = clamp01(next);
-      pitchGroup.rotation.z = lerp(0, MAX_LIFT, lift);
+      liftAmount = clamp01(next);
+      pitchGroup.rotation.z = lerp(0, MAX_LIFT, liftAmount);
     },
     getAngle() {
       return angle;

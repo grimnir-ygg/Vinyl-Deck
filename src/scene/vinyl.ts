@@ -1,8 +1,9 @@
 import {
   CanvasTexture,
   CircleGeometry,
-  CylinderGeometry,
   Group,
+  LinearFilter,
+  LinearMipmapLinearFilter,
   Mesh,
   MeshStandardMaterial,
   SRGBColorSpace,
@@ -22,11 +23,15 @@ import {
   drawWrappedCenteredText,
 } from '../players/base';
 import type { Track } from '../types/track';
+import { latheProfile, planarRadialUVs } from './geometry';
 import { createCanvasSurface, type MaterialSet } from './materials';
 
-const LABEL_SIZE = 512;
+const LABEL_SIZE = 1024;
+/** Artwork coordinates are authored in the original 512 px space. */
+const LABEL_SCALE = LABEL_SIZE / 512;
 const LABEL_PAPER = '#efe4cf';
 const LABEL_TEXT = '#221912';
+const VINYL_EDGE_BEVEL = 0.004;
 
 const coverCache = new Map<string, HTMLImageElement>();
 const failedCovers = new Set<string>();
@@ -67,16 +72,62 @@ function resolveCover(url: string, onReady: () => void): HTMLImageElement | null
   return null;
 }
 
+function paintPaperGrain(ctx: CanvasRenderingContext2D): void {
+  // Deterministic paper speckle inside the inner paper disc (512-space).
+  let state = 0x1abe1;
+  const random = (): number => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(256, 256, 188, 0, Math.PI * 2);
+  ctx.clip();
+  for (let index = 0; index < 1400; index += 1) {
+    const angle = random() * Math.PI * 2;
+    const radius = Math.sqrt(random()) * 188;
+    const x = 256 + Math.cos(angle) * radius;
+    const y = 256 + Math.sin(angle) * radius;
+    const radiusPx = 0.25 + random() * 0.9;
+    const light = random() > 0.5;
+    ctx.fillStyle = light
+      ? `rgba(255, 252, 242, ${0.12 + random() * 0.18})`
+      : `rgba(92, 70, 42, ${0.04 + random() * 0.08})`;
+    ctx.beginPath();
+    ctx.arc(x, y, radiusPx, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // A couple of faint paper fibres.
+  ctx.lineWidth = 0.35;
+  for (let index = 0; index < 34; index += 1) {
+    const angle = random() * Math.PI * 2;
+    const radius = Math.sqrt(random()) * 176;
+    const x = 256 + Math.cos(angle) * radius;
+    const y = 256 + Math.sin(angle) * radius;
+    const fibreAngle = random() * Math.PI * 2;
+    const length = 4 + random() * 9;
+    ctx.strokeStyle = `rgba(120, 96, 64, ${0.08 + random() * 0.08})`;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(fibreAngle) * length, y + Math.sin(fibreAngle) * length);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function paintLabel(
   ctx: CanvasRenderingContext2D,
   options: VinylOptions,
   track: Track | null,
   cover: HTMLImageElement | null,
 ): void {
-  const size = LABEL_SIZE;
-  const cx = size / 2;
-  const cy = size / 2;
-  ctx.clearRect(0, 0, size, size);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, LABEL_SIZE, LABEL_SIZE);
+  ctx.save();
+  ctx.scale(LABEL_SCALE, LABEL_SCALE);
+
+  const cx = 256;
+  const cy = 256;
 
   // Outer coloured ring.
   ctx.fillStyle = options.labelColor;
@@ -84,15 +135,20 @@ function paintLabel(
   ctx.arc(cx, cy, 256, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
-  ctx.lineWidth = 9;
+  // Printed concentric hairlines on the ring.
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.3)';
+  ctx.lineWidth = 1.2;
   ctx.beginPath();
-  ctx.arc(cx, cy, 246, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 250, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
   ctx.beginPath();
-  ctx.arc(cx, cy, 232, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 247, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+  ctx.lineWidth = 4.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 240, 0, Math.PI * 2);
   ctx.stroke();
 
   // Inner paper disc.
@@ -100,11 +156,30 @@ function paintLabel(
   ctx.beginPath();
   ctx.arc(cx, cy, 188, 0, Math.PI * 2);
   ctx.fill();
+  paintPaperGrain(ctx);
   ctx.strokeStyle = options.labelColor;
-  ctx.lineWidth = 10;
+  ctx.lineWidth = 7;
   ctx.beginPath();
   ctx.arc(cx, cy, 188, 0, Math.PI * 2);
   ctx.stroke();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 183.5, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Small tick marks around the ring.
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+  for (let index = 0; index < 48; index += 1) {
+    const angle = (index / 48) * Math.PI * 2;
+    const outer = 236;
+    const inner = index % 4 === 0 ? 226 : 231;
+    ctx.save();
+    ctx.translate(cx + Math.cos(angle) * outer, cy + Math.sin(angle) * outer);
+    ctx.rotate(angle + Math.PI / 2);
+    ctx.fillRect(-0.6, 0, 1.2, outer - inner);
+    ctx.restore();
+  }
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -137,10 +212,10 @@ function paintLabel(
   } else {
     ctx.fillStyle = '#151619';
     ctx.fillRect(cx - artR, artY - artR, artR * 2, artR * 2);
-    for (let radius = 12; radius < artR; radius += 5) {
+    for (let radius = 12; radius < artR; radius += 3.4) {
       ctx.strokeStyle =
-        radius % 20 === 2 ? 'rgba(220, 210, 190, 0.22)' : 'rgba(255, 255, 255, 0.08)';
-      ctx.lineWidth = 1.2;
+        radius % 17.2 < 1.8 ? 'rgba(220, 210, 190, 0.22)' : 'rgba(255, 255, 255, 0.08)';
+      ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.arc(cx, artY, radius, 0, Math.PI * 2);
       ctx.stroke();
@@ -185,6 +260,7 @@ function paintLabel(
   ctx.beginPath();
   ctx.arc(cx, cy, 10, 0, Math.PI * 2);
   ctx.fill();
+  ctx.restore();
 }
 
 export interface VinylOptions {
@@ -206,8 +282,9 @@ export interface VinylRecord {
 }
 
 /**
- * Platter + mat + grooved vinyl disc + procedural centre label. Everything is
- * placed in a spinning group whose Y axis passes through the record centre.
+ * Platter + mat + beveled vinyl disc + procedural centre label + lathe
+ * spindle. Everything sits in a spinning group whose Y axis passes through
+ * the record centre.
  */
 export function createVinyl(options: VinylOptions): VinylRecord {
   const root = new Group();
@@ -217,56 +294,144 @@ export function createVinyl(options: VinylOptions): VinylRecord {
   spinGroup.name = 'vinyl-spin';
   root.add(spinGroup);
 
-  const platter = new Mesh(
-    new CylinderGeometry(options.platterRadius, options.platterRadius * 0.99, PLATTER_HEIGHT, 72),
-    options.platterMaterial,
-  );
-  platter.position.y = DECK_TOP + PLATTER_HEIGHT / 2;
+  // --- Platter: solid turned aluminium with top and bottom chamfers --------
+  const platterRadius = options.platterRadius;
+  const platterProfile: Array<[number, number]> = [
+    [0, 0],
+    [platterRadius - 0.014, 0],
+    [platterRadius, 0.01],
+    [platterRadius, PLATTER_HEIGHT - 0.01],
+    [platterRadius - 0.012, PLATTER_HEIGHT],
+    [platterRadius * 0.955, PLATTER_HEIGHT],
+    [platterRadius * 0.955, PLATTER_HEIGHT - 0.004],
+    [0, PLATTER_HEIGHT - 0.004],
+  ];
+  const platter = new Mesh(latheProfile(platterProfile, 96), options.platterMaterial);
+  platter.name = 'platter';
+  platter.position.y = DECK_TOP;
   platter.castShadow = true;
   platter.receiveShadow = true;
   spinGroup.add(platter);
 
+  // --- Felt slipmat with a stitched edge lip ---------------------------------
+  const matRadius = platterRadius * 0.935;
   const mat = new Mesh(
-    new CylinderGeometry(
-      options.platterRadius * 0.935,
-      options.platterRadius * 0.935,
-      MAT_HEIGHT,
-      64,
+    latheProfile(
+      [
+        [0, 0],
+        [matRadius - 0.008, 0],
+        [matRadius, 0.003],
+        [matRadius, MAT_HEIGHT - 0.0014],
+        [matRadius - 0.004, MAT_HEIGHT],
+        [0, MAT_HEIGHT],
+      ],
+      72,
     ),
     options.matMaterial ?? options.materials.felt,
   );
-  mat.position.y = PLATTER_TOP + MAT_HEIGHT / 2;
+  mat.name = 'slipmat';
+  mat.position.y = PLATTER_TOP - 0.004;
+  mat.castShadow = true;
   mat.receiveShadow = true;
   spinGroup.add(mat);
 
-  const disc = new Mesh(new CylinderGeometry(VINYL_RADIUS, VINYL_RADIUS, VINYL_THICKNESS, 96), [
-    options.materials.vinyl.edge,
-    options.materials.vinyl.top,
-    options.materials.vinyl.edge,
-  ]);
-  disc.position.y = VINYL_BOTTOM + VINYL_THICKNESS / 2;
-  disc.castShadow = true;
-  disc.receiveShadow = true;
-  spinGroup.add(disc);
+  // --- Vinyl disc: planar-mapped top, rounded edge, dark underside ----------
+  const discTopY = VINYL_TOP;
+  const discBottomY = VINYL_BOTTOM;
 
+  const topGeometry = new CircleGeometry(VINYL_RADIUS - VINYL_EDGE_BEVEL + 0.0006, 160);
+  planarRadialUVs(topGeometry, VINYL_RADIUS);
+  const discTop = new Mesh(topGeometry, options.materials.vinyl.top);
+  discTop.name = 'vinyl-top';
+  discTop.rotation.x = -Math.PI / 2;
+  discTop.position.y = discTopY;
+  discTop.castShadow = true;
+  discTop.receiveShadow = true;
+  spinGroup.add(discTop);
+
+  const bottomGeometry = new CircleGeometry(VINYL_RADIUS - VINYL_EDGE_BEVEL + 0.0006, 96);
+  planarRadialUVs(bottomGeometry, VINYL_RADIUS);
+  const discBottom = new Mesh(bottomGeometry, options.materials.vinyl.edge);
+  discBottom.rotation.x = Math.PI / 2;
+  discBottom.position.y = discBottomY;
+  discBottom.castShadow = true;
+  spinGroup.add(discBottom);
+
+  const side = new Mesh(
+    latheProfile(
+      [
+        [VINYL_RADIUS - VINYL_EDGE_BEVEL, 0],
+        [VINYL_RADIUS, VINYL_EDGE_BEVEL],
+        [VINYL_RADIUS, VINYL_THICKNESS - VINYL_EDGE_BEVEL],
+        [VINYL_RADIUS - VINYL_EDGE_BEVEL, VINYL_THICKNESS],
+      ],
+      160,
+    ),
+    options.materials.vinyl.edge,
+  );
+  side.name = 'vinyl-edge';
+  side.position.y = discBottomY;
+  side.castShadow = true;
+  spinGroup.add(side);
+
+  // --- Centre label: 1024 px canvas with paper grain -------------------------
   const { canvas: labelCanvas, ctx: labelCtx } = createCanvasSurface(LABEL_SIZE, LABEL_SIZE);
   const labelTexture = new CanvasTexture(labelCanvas);
   labelTexture.colorSpace = SRGBColorSpace;
-  labelTexture.anisotropy = 4;
+  labelTexture.anisotropy = 16;
+  labelTexture.generateMipmaps = true;
+  labelTexture.minFilter = LinearMipmapLinearFilter;
+  labelTexture.magFilter = LinearFilter;
   const labelMaterial = new MeshStandardMaterial({
     map: labelTexture,
-    roughness: 0.56,
+    roughness: 0.58,
     metalness: 0,
     envMapIntensity: 0.5,
   });
-  const labelMesh = new Mesh(new CircleGeometry(VINYL_RADIUS * 0.32, 64), labelMaterial);
+  const labelGeometry = new CircleGeometry(VINYL_RADIUS * 0.32, 128);
+  planarRadialUVs(labelGeometry, VINYL_RADIUS * 0.32);
+  const labelMesh = new Mesh(labelGeometry, labelMaterial);
+  labelMesh.name = 'vinyl-label';
   labelMesh.rotation.x = -Math.PI / 2;
-  labelMesh.position.y = VINYL_TOP + 0.0014;
+  labelMesh.position.y = VINYL_TOP + 0.0012;
   labelMesh.receiveShadow = true;
   spinGroup.add(labelMesh);
 
-  const spindle = new Mesh(new CylinderGeometry(0.018, 0.02, 0.06, 24), options.materials.chrome);
-  spindle.position.y = VINYL_TOP + 0.016;
+  // Thin dark washer under the spindle.
+  const washer = new Mesh(
+    latheProfile(
+      [
+        [0.03, 0],
+        [0.03, 0.0024],
+        [0.02, 0.0024],
+        [0.02, 0],
+      ],
+      32,
+    ),
+    options.materials.darkAluminum,
+  );
+  washer.position.y = VINYL_TOP + 0.0026;
+  spinGroup.add(washer);
+
+  // --- Polished spindle with a chamfered cap ---------------------------------
+  const spindle = new Mesh(
+    latheProfile(
+      [
+        [0, 0],
+        [0.028, 0],
+        [0.028, 0.008],
+        [0.019, 0.013],
+        [0.019, 0.052],
+        [0.016, 0.058],
+        [0.007, 0.062],
+        [0, 0.062],
+      ],
+      36,
+    ),
+    options.materials.chrome,
+  );
+  spindle.name = 'spindle';
+  spindle.position.y = VINYL_TOP - 0.002;
   spindle.castShadow = true;
   spinGroup.add(spindle);
 
