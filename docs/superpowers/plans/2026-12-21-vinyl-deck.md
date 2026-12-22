@@ -1,6 +1,6 @@
 # Vinyl Deck Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Собрать Windows-приложение Vinyl Deck (Tauri 2) с тремя 3D-проигрывателями, прямым управлением железом, Web Audio, плейлистом, системной интеграцией и CI-релизом `.msi`/`.exe`.
 
@@ -38,11 +38,11 @@
 - Produces: npm scripts `dev`, `build`, `preview`, `tauri`, `typecheck`, `lint`, `format:check`, `test`, `screenshots`; Vite dev-сервер `http://localhost:1420`; Tauri команды `beforeDevCommand: npm run dev`, `beforeBuildCommand: npm run build`, `frontendDist: ../dist`; targets `["msi", "nsis"]`.
 - Produces CI: job `verify-and-build` на `windows-latest`; push main → артефакты, тег `v*` → `tauri-apps/tauri-action@v0` релиз.
 
-- [ ] Инициализировать git, создать конфиги и минимальные `index.html`, `src/main.ts`, `src/styles/tailwind.css`, `src-tauri/src/main.rs` с `tauri::Builder`.
-- [ ] Сгенерировать иконки из собственного SVG через `npx tauri icon`.
-- [ ] Написать `release.yml` и `.gitignore`; зафиксировать `package-lock.json` и `Cargo.lock` (после CI/локального резолва).
-- [ ] Проверить: `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm run build`.
-- [ ] Коммит: `chore: scaffold Vinyl Deck Tauri app and CI`.
+- [x] Инициализировать git, создать конфиги и минимальные `index.html`, `src/main.ts`, `src/styles/tailwind.css`, `src-tauri/src/main.rs` с `tauri::Builder`.
+- [x] Сгенерировать иконки из собственного SVG через `npx tauri icon`.
+- [x] Написать `release.yml` и `.gitignore`; зафиксировать `package-lock.json` и `Cargo.lock` (после CI/локального резолва).
+- [x] Проверить: `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm run build`.
+- [x] Коммит: `chore: scaffold Vinyl Deck Tauri app and CI`.
 
 ### Task 2: Чистая логика — типы, время, плейлист, persist
 
@@ -53,9 +53,9 @@
 - Produces `formatTime(seconds): string`, `clamp(value, min, max)`, `playlist.ts`: `moveItem`, `nextIndex`, `prevIndex`, `shuffleOrder`; `persist.ts`: `settingsSchema`, `loadSettings(adapter)`, `createPersist(adapter, getSettings, debounceMs)`; store signals.
 - Tests: `formatTime`, `clamp`, очередь (next/prev с зацикливанием, shuffle без повторов, move/remove), persist (дефолты, мусор, roundtrip, миграция/частичные данные).
 
-- [ ] Написать падающие тесты на `time`, `playlist`, `persist`; запустить `npm run test` и убедиться в падении.
-- [ ] Реализовать типы и модули; повторить тесты — зелёные.
-- [ ] Коммит: `feat: add playlist and persisted settings domain`.
+- [x] Написать падающие тесты на `time`, `playlist`, `persist`; запустить `npm run test` и убедиться в падении.
+- [x] Реализовать типы и модули; повторить тесты — зелёные.
+- [x] Коммит: `feat: add playlist and persisted settings domain`.
 
 ### Task 3: Аудио — движок, метаданные, демо-трек
 
@@ -67,10 +67,10 @@
 - Produces `importAudioFiles`, `loadTrackSource` (Tauri fs + invoke, browser fallback), `revokeTrackUrls`.
 - Tests: мок-адаптер медиаэлемента/AudioContext; gain, mute, rate 33/45, seek clamp, autoplay rejection → событие; фикстуры ID3v2/fallback; WAV демо валиден (RIFF/WAVE, длительность).
 
-- [ ] Тест движка (падает) → реализация → зелёный.
-- [ ] Тест метаданных на фикстуре (ID3v2.3 с TIT2/TPE1/TALB/APIC + минимальные MP3-фреймы; fallback на имя файла) → реализация → зелёный.
-- [ ] Тест демо-WAV и `playbackRateForRpm` → реализация → зелёный.
-- [ ] Коммит: `feat: add audio engine, metadata parsing and generated demo track`.
+- [x] Тест движка (падает) → реализация → зелёный.
+- [x] Тест метаданных на фикстуре (ID3v2.3 с TIT2/TPE1/TALB/APIC + минимальные MP3-фреймы; fallback на имя файла) → реализация → зелёный.
+- [x] Тест демо-WAV и `playbackRateForRpm` → реализация → зелёный.
+- [x] Коммит: `feat: add audio engine, metadata parsing and generated demo track`.
 
 ### Task 4: Rust-оболочка — импорт, меню, трей, клавиши, окно
 
@@ -83,9 +83,9 @@
 - Plugins: single-instance (первым), window-state, store, fs, dialog, global-shortcut; трей и меню нативные; close → hide to tray.
 - Rust tests: `is_audio_path`, `scan_audio_paths` (вложенность, пустая папка, нечитаемая, дубликаты), `parse_launch_files`.
 
-- [ ] Написать тесты для чистых функций `commands.rs` (TDD); реализовать модули и плагины.
-- [ ] Локально: `cargo fmt --check` (через `%USERPROFILE%\.cargo\bin\cargo.exe`), насколько возможно; полная проверка в CI.
-- [ ] Коммит: `feat: add native Tauri shell, tray, menu and audio import`.
+- [x] Написать тесты для чистых функций `commands.rs` (TDD); реализовать модули и плагины.
+- [x] Локально: `cargo fmt --check` (через `%USERPROFILE%\.cargo\bin\cargo.exe`), насколько возможно; полная проверка в CI.
+- [x] Коммит: `feat: add native Tauri shell, tray, menu and audio import`.
 
 ### Task 5: 3D-сцена, три проигрывателя и управление железом
 
@@ -98,11 +98,11 @@
 - Refs: `PlayerRefs { anchors: { lcd, lcdCtx, label, labelCtx, vu, vuCtx, strobe, progressFill, progressBg }, interactive: Map<string, Object3D[]> }`.
 - Produces `SelectiveBloom`/`BloomEffect` + ACES + SMAA composer; `RoomEnvironment`; PBR wood/metal/plastic/glass; тени PCFSoftShadowMap; crossfade снимком в 2D-canvas; reduced motion.
 
-- [ ] Написать тесты `frameLimiter`, `angleToRatio`/`ratioToAngle`, `volumeToKnobAngle`, `rmsToNeedle` (сначала падают).
-- [ ] Реализовать общие материалы/винил/тонарм, рефы, три модели с уникальным визуалом и узлами.
-- [ ] Реализовать `controls3d`: raycast hover, кнопки, тонарм (drag + drop), ручка (drag/wheel), 33/45, рычаг DJ, прогресс-шкала, индикаторы.
-- [ ] Реализовать рендерер/композер/камеру/crossfade/FPS-кап/метрики dev; тесты зелёные.
-- [ ] Коммит: `feat: build 3D scene with three interactive turntables`.
+- [x] Написать тесты `frameLimiter`, `angleToRatio`/`ratioToAngle`, `volumeToKnobAngle`, `rmsToNeedle` (сначала падают).
+- [x] Реализовать общие материалы/винил/тонарм, рефы, три модели с уникальным визуалом и узлами.
+- [x] Реализовать `controls3d`: raycast hover, кнопки, тонарм (drag + drop), ручка (drag/wheel), 33/45, рычаг DJ, прогресс-шкала, индикаторы.
+- [x] Реализовать рендерер/композер/камеру/crossfade/FPS-кап/метрики dev; тесты зелёные.
+- [x] Коммит: `feat: build 3D scene with three interactive turntables`.
 
 ### Task 6: UI, доступность, клавиатура и связующий слой
 
@@ -114,10 +114,10 @@
 - UI: две вкладки-панели, список с обложками/длительностью/drag-reorder/удалением/shuffle, настройки, тосты; пустое состояние + демо-трек; первый жест создаёт AudioContext; reduced motion через matchMedia; aria-overlay с фокус-стилем и aria-live.
 - Браузерный fallback: `<input type=file multiple accept=...>` для файлов, скрытый input `webkitdirectory` для папки, localStorage-адаптер.
 
-- [ ] Собрать store/контроллер; подключить движок и сцену; проверить, что `npm run typecheck` и `npm run test` зелёные.
-- [ ] Сверстать панели/тосты/оверлей; добавить клавиатуру, drag-drop, диалоги, персист, tray/menu/media listeners.
-- [ ] Проверить `npm run lint`, `npm run build`; браузерный smoke в dev-режиме, исправить ошибки консоли/визуал.
-- [ ] Коммит: `feat: wire playlist, settings and accessibility UI`.
+- [x] Собрать store/контроллер; подключить движок и сцену; проверить, что `npm run typecheck` и `npm run test` зелёные.
+- [x] Сверстать панели/тосты/оверлей; добавить клавиатуру, drag-drop, диалоги, персист, tray/menu/media listeners.
+- [x] Проверить `npm run lint`, `npm run build`; браузерный smoke в dev-режиме, исправить ошибки консоли/визуал.
+- [x] Коммит: `feat: wire playlist, settings and accessibility UI`.
 
 ### Task 7: Документация, скриншоты, финальная верификация
 
@@ -125,8 +125,8 @@
 
 **Interfaces:** README на русском с установкой, управлением, сборкой, релизом и честными ограничениями; скриншоты трёх проигрывателей, плейлиста и настроек из браузерного dev-режима.
 
-- [ ] Снять скриншоты в Edge/Chromium headless (Vite dev/preview) с параметрами сцены; просмотреть изображения, поправить визуальные дефекты.
-- [ ] Актуализировать README, проверить отсутствие внешних URL в `src/`.
-- [ ] Финальный прогон: `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm run test`, `npm run build`, `git status`; повторить при необходимости.
-- [ ] Коммит: `docs: add README and scene screenshots`.
-- [ ] Передать пользователю: git-репозиторий готов, инструкция по созданию GitHub-репозитория, пушу и получению артефактов CI; отметить, что установка на чистую Windows и скриншот установщика проверяются после первого релиза.
+- [x] Снять скриншоты в Edge/Chromium headless (Vite dev/preview) с параметрами сцены; просмотреть изображения, поправить визуальные дефекты.
+- [x] Актуализировать README, проверить отсутствие внешних URL в `src/`.
+- [x] Финальный прогон: `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm run test`, `npm run build`, `git status`; повторить при необходимости.
+- [x] Коммит: `docs: add README and scene screenshots`.
+- [x] Передать пользователю: git-репозиторий готов, инструкция по созданию GitHub-репозитория, пушу и получению артефактов CI; отметить, что установка на чистую Windows и скриншот установщика проверяются после первого релиза.
