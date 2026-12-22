@@ -1,0 +1,10 @@
+# Текст хранится и выгружается с LF на всех платформах: Prettier настроен на endOfLine: lf,
+# а Windows-раннер GitHub Actions иначе получает CRLF и валит format:check.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.icns binary
+*.wav binary
