@@ -15,7 +15,9 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "screenshots": "node scripts/screenshots.mjs"
+    "screenshots": "node scripts/screenshots.mjs",
+    "textures:generate": "node scripts/generate-textures.mjs",
+    "textures:check": "node scripts/generate-textures.mjs --check"
   },
   "dependencies": {
     "@preact/signals": "^2.12.0",
