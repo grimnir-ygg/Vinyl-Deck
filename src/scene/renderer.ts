@@ -35,6 +35,7 @@ import { createControls3d, type ControlsCallbacks } from './controls3d';
 import { createEnvironment, createTable, type SceneEnvironment } from './environment';
 import { FrameLimiter } from './frameLimiter';
 import { createMaterials, type MaterialSet } from './materials';
+import { getTextureSet } from './textureLib';
 
 export interface SceneCallbacks extends ControlsCallbacks {
   command(command: PlayerCommand): void;
@@ -142,7 +143,8 @@ export function createScene(
   scene.environment = environment.texture;
   scene.environmentIntensity = 0.36;
 
-  const materials: MaterialSet = createMaterials(renderer.capabilities.getMaxAnisotropy());
+  const anisotropy = renderer.capabilities.getMaxAnisotropy();
+  const materials: MaterialSet = createMaterials(anisotropy, getTextureSet(anisotropy));
   const table = createTable(materials);
   scene.add(table);
 

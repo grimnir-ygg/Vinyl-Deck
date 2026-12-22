@@ -1,17 +1,15 @@
 import {
-  CanvasTexture,
   Color,
-  LinearMipmapLinearFilter,
+  DoubleSide,
   MeshPhysicalMaterial,
   MeshStandardMaterial,
-  NoColorSpace,
-  RepeatWrapping,
-  SRGBColorSpace,
+  Vector2,
   type Material,
   type Texture,
 } from 'three';
 
 import { degToRad } from '../utils/math';
+import { TEXTURE_IDS, type MaterialMaps, type TextureSet } from './textureLib';
 
 export interface CanvasSurface {
   canvas: HTMLCanvasElement;
@@ -27,213 +25,6 @@ export function createCanvasSurface(width: number, height: number): CanvasSurfac
     throw new Error('2D canvas context is not available');
   }
   return { canvas, ctx };
-}
-
-function mulberry32(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let value = state;
-    value = Math.imul(value ^ (value >>> 15), value | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function rgba(hex: string, alpha: number): string {
-  const value = Number.parseInt(hex.replace('#', ''), 16);
-  const r = (value >> 16) & 0xff;
-  const g = (value >> 8) & 0xff;
-  const b = value & 0xff;
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-function configureTexture(
-  texture: CanvasTexture,
-  anisotropy: number,
-  options: { srgb: boolean; repeatX?: number; repeatY?: number },
-): CanvasTexture {
-  texture.colorSpace = options.srgb ? SRGBColorSpace : NoColorSpace;
-  texture.wrapS = RepeatWrapping;
-  texture.wrapT = RepeatWrapping;
-  texture.repeat.set(options.repeatX ?? 1, options.repeatY ?? 1);
-  texture.anisotropy = Math.max(1, Math.min(8, anisotropy));
-  texture.minFilter = LinearMipmapLinearFilter;
-  texture.needsUpdate = true;
-  return texture;
-}
-
-function createWoodTexture(
-  anisotropy: number,
-  options: {
-    base: string;
-    dark: string;
-    light: string;
-    highlight: string;
-    seed: number;
-    planks: number;
-  },
-): CanvasTexture {
-  const width = 1024;
-  const height = 512;
-  const { canvas, ctx } = createCanvasSurface(width, height);
-  const rng = mulberry32(options.seed);
-
-  ctx.fillStyle = options.base;
-  ctx.fillRect(0, 0, width, height);
-
-  // Broad tonal bands that give the veneer its depth.
-  for (let index = 0; index < 30; index += 1) {
-    const y = rng() * height;
-    const bandHeight = 8 + rng() * 36;
-    const amplitude = 4 + rng() * 10;
-    const phase = rng() * Math.PI * 2;
-    const frequency = 0.004 + rng() * 0.005;
-    ctx.beginPath();
-    for (let x = 0; x <= width; x += 16) {
-      const offset = Math.sin(x * frequency + phase) * amplitude;
-      if (x === 0) {
-        ctx.moveTo(x, y + offset);
-      } else {
-        ctx.lineTo(x, y + offset);
-      }
-    }
-    for (let x = width; x >= 0; x -= 16) {
-      const offset = Math.sin(x * frequency + phase + 0.7) * amplitude;
-      ctx.lineTo(x, y + bandHeight + offset);
-    }
-    ctx.closePath();
-    ctx.fillStyle =
-      rng() > 0.5
-        ? rgba(options.dark, 0.08 + rng() * 0.06)
-        : rgba(options.light, 0.06 + rng() * 0.05);
-    ctx.fill();
-  }
-
-  // Fine grain.
-  for (let index = 0; index < 460; index += 1) {
-    const baseY = rng() * height;
-    const amplitude = 2 + rng() * 9;
-    const frequency = 0.003 + rng() * 0.009;
-    const phase = rng() * Math.PI * 2;
-    const drift = (rng() - 0.5) * 0.0015;
-    ctx.beginPath();
-    for (let x = 0; x <= width; x += 12) {
-      const y =
-        baseY +
-        Math.sin(x * frequency + phase) * amplitude +
-        Math.sin(x * (frequency + drift) * 2.7 + phase * 1.3) * amplitude * 0.35;
-      if (x === 0) {
-        ctx.moveTo(x, y);
-      } else {
-        ctx.lineTo(x, y);
-      }
-    }
-    ctx.lineWidth = 0.5 + rng() * 1.8;
-    ctx.strokeStyle =
-      rng() > 0.45
-        ? rgba(options.dark, 0.08 + rng() * 0.16)
-        : rgba(options.highlight, 0.05 + rng() * 0.1);
-    ctx.stroke();
-  }
-
-  // A few soft knots.
-  for (let index = 0; index < 3; index += 1) {
-    const cx = 120 + rng() * (width - 240);
-    const cy = 80 + rng() * (height - 160);
-    for (let ring = 0; ring < 5; ring += 1) {
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, 14 + ring * 13, 5 + ring * 5, 0.15, 0, Math.PI * 2);
-      ctx.strokeStyle = rgba(options.dark, 0.14 - ring * 0.02);
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
-    }
-  }
-
-  if (options.planks > 1) {
-    const plankHeight = height / options.planks;
-    for (let index = 0; index < options.planks; index += 1) {
-      const y = index * plankHeight;
-      ctx.fillStyle = rgba(index % 2 === 0 ? options.light : options.dark, 0.05);
-      ctx.fillRect(0, y, width, plankHeight);
-      ctx.fillStyle = rgba('#000000', 0.55);
-      ctx.fillRect(0, y, width, 2);
-      ctx.fillStyle = rgba(options.highlight, 0.08);
-      ctx.fillRect(0, y + 2, width, 1);
-    }
-  }
-
-  const texture = new CanvasTexture(canvas);
-  return configureTexture(texture, anisotropy, { srgb: true });
-}
-
-function createBrushedRoughnessTexture(anisotropy: number): CanvasTexture {
-  const { canvas, ctx } = createCanvasSurface(256, 256);
-  const rng = mulberry32(0x51a7);
-  const image = ctx.createImageData(256, 256);
-  for (let y = 0; y < 256; y += 1) {
-    const rowTone = 150 + (rng() - 0.5) * 26;
-    let streak = 0;
-    for (let x = 0; x < 256; x += 1) {
-      if (x % 32 === 0) {
-        streak = (rng() - 0.5) * 38;
-      }
-      const noise = (rng() - 0.5) * 10;
-      const value = Math.max(0, Math.min(255, rowTone + streak + noise));
-      const offset = (y * 256 + x) * 4;
-      image.data[offset] = value;
-      image.data[offset + 1] = value;
-      image.data[offset + 2] = value;
-      image.data[offset + 3] = 255;
-    }
-  }
-  ctx.putImageData(image, 0, 0);
-  const texture = new CanvasTexture(canvas);
-  return configureTexture(texture, anisotropy, { srgb: false, repeatX: 2, repeatY: 1 });
-}
-
-function createGrooveTexture(anisotropy: number): CanvasTexture {
-  const size = 512;
-  const { canvas, ctx } = createCanvasSurface(size, size);
-  const rng = mulberry32(0x33d1);
-  const center = size / 2;
-
-  ctx.fillStyle = '#08080a';
-  ctx.fillRect(0, 0, size, size);
-
-  // Concentric grooves fill the annulus outside the label.
-  for (let radius = 82; radius < 254; radius += 0.7) {
-    const tone = Math.floor(6 + rng() * 22 + Math.sin(radius * 0.37) * 4);
-    ctx.beginPath();
-    ctx.arc(center, center, radius, 0, Math.PI * 2);
-    ctx.strokeStyle = `rgba(${tone + 6}, ${tone + 7}, ${tone + 10}, ${0.35 + rng() * 0.35})`;
-    ctx.lineWidth = 0.55;
-    ctx.stroke();
-  }
-
-  // Track gaps and lead-in/out bands.
-  for (const radius of [96, 136, 158, 188, 206, 230, 246]) {
-    ctx.beginPath();
-    ctx.arc(center, center, radius, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(2, 2, 3, 0.85)';
-    ctx.lineWidth = 2.6;
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(center, center, radius + 1.7, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(110, 112, 120, 0.16)';
-    ctx.lineWidth = 0.8;
-    ctx.stroke();
-  }
-
-  // A faint highlight arc, like light catching the grooves.
-  ctx.beginPath();
-  ctx.arc(center, center, 178, degToRad(210), degToRad(255));
-  ctx.strokeStyle = 'rgba(150, 152, 160, 0.12)';
-  ctx.lineWidth = 18;
-  ctx.stroke();
-
-  const texture = new CanvasTexture(canvas);
-  return configureTexture(texture, anisotropy, { srgb: true });
 }
 
 function track<T extends Texture>(shared: Set<Material | Texture>, texture: T): T {
@@ -253,13 +44,18 @@ export interface VinylMaterials {
 
 export interface MaterialSet {
   walnut: MeshPhysicalMaterial;
+  oak: MeshPhysicalMaterial;
+  /** Alias kept for callers that predate the oak maps. */
   lightWood: MeshPhysicalMaterial;
   table: MeshStandardMaterial;
   blackMetal: MeshStandardMaterial;
   charcoalMetal: MeshStandardMaterial;
   brushedAluminum: MeshStandardMaterial;
   darkAluminum: MeshStandardMaterial;
+  hammertone: MeshStandardMaterial;
   chrome: MeshStandardMaterial;
+  copper: MeshStandardMaterial;
+  brass: MeshStandardMaterial;
   rubber: MeshStandardMaterial;
   greyPlastic: MeshStandardMaterial;
   ivoryPlastic: MeshStandardMaterial;
@@ -271,191 +67,253 @@ export interface MaterialSet {
   dispose(): void;
 }
 
+function woodMaps(maps: MaterialMaps): {
+  map: Texture;
+  normalMap: Texture;
+  roughnessMap: Texture;
+} {
+  return {
+    map: maps.albedo,
+    normalMap: maps.normal,
+    roughnessMap: maps.roughness,
+  };
+}
+
 /**
- * Builds all shared procedural textures and PBR materials. Texture canvases
- * are generated at runtime so the app ships without external image assets.
+ * Builds the shared PBR material set from the preloaded procedural texture
+ * library. All textures live in `shared`, so per-player disposal never frees
+ * maps that other turntables still use.
  */
-export function createMaterials(anisotropy: number): MaterialSet {
+export function createMaterials(_anisotropy: number, textures: TextureSet): MaterialSet {
   const shared = new Set<Material | Texture>();
-
-  const walnutTexture = track(
-    shared,
-    createWoodTexture(anisotropy, {
-      base: '#4a2e1c',
-      dark: '#1f1109',
-      light: '#6c4628',
-      highlight: '#9a6b42',
-      seed: 0x9a1,
-      planks: 1,
-    }),
-  );
-  walnutTexture.repeat.set(1.6, 1);
-
-  const lightWoodTexture = track(
-    shared,
-    createWoodTexture(anisotropy, {
-      base: '#c7a170',
-      dark: '#8a6236',
-      light: '#e2c290',
-      highlight: '#f3dfb9',
-      seed: 0x71c,
-      planks: 1,
-    }),
-  );
-  lightWoodTexture.repeat.set(1.6, 1);
-
-  const tableTexture = track(
-    shared,
-    createWoodTexture(anisotropy, {
-      base: '#1c1512',
-      dark: '#080605',
-      light: '#2a211c',
-      highlight: '#44352b',
-      seed: 0x7ab1e,
-      planks: 4,
-    }),
-  );
-  tableTexture.repeat.set(2.4, 1.6);
-
-  const metalRoughness = track(shared, createBrushedRoughnessTexture(anisotropy));
-  const grooveTexture = track(shared, createGrooveTexture(anisotropy));
+  for (const id of TEXTURE_IDS) {
+    const maps = textures[id];
+    track(shared, maps.albedo);
+    track(shared, maps.normal);
+    track(shared, maps.roughness);
+  }
 
   const walnut = own(
     shared,
     new MeshPhysicalMaterial({
-      map: walnutTexture,
-      roughness: 0.44,
-      metalness: 0,
-      clearcoat: 0.35,
-      clearcoatRoughness: 0.32,
-      envMapIntensity: 0.75,
-    }),
-  );
-
-  const lightWood = own(
-    shared,
-    new MeshPhysicalMaterial({
-      map: lightWoodTexture,
-      roughness: 0.4,
+      name: 'walnut',
+      ...woodMaps(textures.walnut),
+      roughness: 1,
       metalness: 0,
       clearcoat: 0.42,
       clearcoatRoughness: 0.26,
-      envMapIntensity: 0.75,
+      normalScale: new Vector2(0.9, 0.9),
+      envMapIntensity: 0.85,
+    }),
+  );
+
+  const oak = own(
+    shared,
+    new MeshPhysicalMaterial({
+      name: 'oak',
+      ...woodMaps(textures.oak),
+      roughness: 1,
+      metalness: 0,
+      clearcoat: 0.36,
+      clearcoatRoughness: 0.3,
+      normalScale: new Vector2(0.95, 0.95),
+      envMapIntensity: 0.8,
     }),
   );
 
   const table = own(
     shared,
     new MeshStandardMaterial({
-      map: tableTexture,
-      color: 0x77716b,
-      roughness: 0.62,
-      metalness: 0.04,
-      roughnessMap: metalRoughness,
-      envMapIntensity: 0.5,
+      name: 'table',
+      ...woodMaps(textures.table),
+      roughness: 1,
+      metalness: 0,
+      normalScale: new Vector2(0.85, 0.85),
+      envMapIntensity: 0.55,
     }),
   );
 
-  const blackMetal = own(
-    shared,
-    new MeshStandardMaterial({
-      color: 0x121316,
-      roughness: 0.52,
-      roughnessMap: metalRoughness,
-      metalness: 0.78,
-      envMapIntensity: 0.9,
-    }),
-  );
-
-  const charcoalMetal = own(
-    shared,
-    new MeshStandardMaterial({
-      color: 0x25282d,
-      roughness: 0.42,
-      roughnessMap: metalRoughness,
-      metalness: 0.82,
-      envMapIntensity: 0.95,
-    }),
-  );
+  const plasticMaps = {
+    map: textures.plastic.albedo,
+    normalMap: textures.plastic.normal,
+    roughnessMap: textures.plastic.roughness,
+  };
 
   const brushedAluminum = own(
     shared,
-    new MeshStandardMaterial({
-      color: 0xb6bbc0,
-      roughness: 0.4,
-      roughnessMap: metalRoughness,
+    new MeshPhysicalMaterial({
+      name: 'brushedAluminum',
+      map: textures.aluminum.albedo,
+      normalMap: textures.aluminum.normal,
+      roughnessMap: textures.aluminum.roughness,
+      color: 0xc9cdd1,
+      roughness: 1,
       metalness: 1,
-      envMapIntensity: 0.95,
+      anisotropy: 0.55,
+      anisotropyRotation: 0,
+      normalScale: new Vector2(0.55, 0.55),
+      envMapIntensity: 1.15,
     }),
   );
 
   const darkAluminum = own(
     shared,
     new MeshStandardMaterial({
-      color: 0x3a3e44,
-      roughness: 0.42,
-      roughnessMap: metalRoughness,
+      name: 'darkAluminum',
+      map: textures['anodized-dark'].albedo,
+      normalMap: textures['anodized-dark'].normal,
+      roughnessMap: textures['anodized-dark'].roughness,
+      color: 0x4a4f56,
+      roughness: 1,
       metalness: 0.95,
-      envMapIntensity: 0.95,
+      normalScale: new Vector2(0.55, 0.55),
+      envMapIntensity: 1.05,
+    }),
+  );
+
+  const blackMetal = own(
+    shared,
+    new MeshStandardMaterial({
+      name: 'blackMetal',
+      map: textures['anodized-black'].albedo,
+      normalMap: textures['anodized-black'].normal,
+      roughnessMap: textures['anodized-black'].roughness,
+      color: 0x3b3d43,
+      roughness: 1,
+      metalness: 0.88,
+      normalScale: new Vector2(0.5, 0.5),
+      envMapIntensity: 1.0,
+    }),
+  );
+
+  const charcoalMetal = own(
+    shared,
+    new MeshStandardMaterial({
+      name: 'charcoalMetal',
+      map: textures['anodized-black'].albedo,
+      normalMap: textures['anodized-black'].normal,
+      roughnessMap: textures['anodized-black'].roughness,
+      color: 0x6e727b,
+      roughness: 1,
+      metalness: 0.9,
+      normalScale: new Vector2(0.5, 0.5),
+      envMapIntensity: 1.0,
+    }),
+  );
+
+  const hammertone = own(
+    shared,
+    new MeshStandardMaterial({
+      name: 'hammertone',
+      map: textures.hammertone.albedo,
+      normalMap: textures.hammertone.normal,
+      roughnessMap: textures.hammertone.roughness,
+      color: 0x8a9097,
+      roughness: 1,
+      metalness: 0.55,
+      normalScale: new Vector2(1.15, 1.15),
+      envMapIntensity: 0.85,
     }),
   );
 
   const chrome = own(
     shared,
     new MeshStandardMaterial({
-      color: 0xe6e9ec,
-      roughness: 0.08,
+      name: 'chrome',
+      color: 0xf2f4f6,
+      roughness: 0.07,
       metalness: 1,
-      envMapIntensity: 1.1,
+      envMapIntensity: 1.4,
+    }),
+  );
+
+  const copper = own(
+    shared,
+    new MeshStandardMaterial({
+      name: 'copper',
+      color: 0xc27c4f,
+      roughness: 0.26,
+      metalness: 1,
+      envMapIntensity: 1.3,
+    }),
+  );
+
+  const brass = own(
+    shared,
+    new MeshStandardMaterial({
+      name: 'brass',
+      color: 0xc9a257,
+      roughness: 0.24,
+      metalness: 1,
+      envMapIntensity: 1.3,
     }),
   );
 
   const rubber = own(
     shared,
     new MeshStandardMaterial({
-      color: 0x0d0e10,
-      roughness: 0.9,
+      name: 'rubber',
+      map: textures.rubber.albedo,
+      normalMap: textures.rubber.normal,
+      roughnessMap: textures.rubber.roughness,
+      color: 0x1c1d20,
+      roughness: 1,
       metalness: 0,
-      envMapIntensity: 0.4,
+      normalScale: new Vector2(0.9, 0.9),
+      envMapIntensity: 0.35,
     }),
   );
 
   const greyPlastic = own(
     shared,
     new MeshStandardMaterial({
-      color: 0x70747a,
-      roughness: 0.52,
+      name: 'greyPlastic',
+      ...plasticMaps,
+      color: 0x8b8f95,
+      roughness: 0.95,
       metalness: 0,
-      envMapIntensity: 0.55,
+      normalScale: new Vector2(0.45, 0.45),
+      envMapIntensity: 0.7,
     }),
   );
 
   const ivoryPlastic = own(
     shared,
     new MeshStandardMaterial({
-      color: 0xd6cfbc,
-      roughness: 0.44,
+      name: 'ivoryPlastic',
+      ...plasticMaps,
+      color: 0xe4dcc8,
+      roughness: 0.95,
       metalness: 0,
-      envMapIntensity: 0.6,
+      normalScale: new Vector2(0.4, 0.4),
+      envMapIntensity: 0.7,
     }),
   );
 
   const blackPlastic = own(
     shared,
     new MeshStandardMaterial({
-      color: 0x15161a,
-      roughness: 0.56,
+      name: 'blackPlastic',
+      ...plasticMaps,
+      color: 0x2b2d32,
+      roughness: 0.95,
       metalness: 0,
-      envMapIntensity: 0.55,
+      normalScale: new Vector2(0.5, 0.5),
+      envMapIntensity: 0.65,
     }),
   );
 
   const felt = own(
     shared,
     new MeshStandardMaterial({
-      color: 0x131418,
-      roughness: 0.96,
+      name: 'felt',
+      map: textures.felt.albedo,
+      normalMap: textures.felt.normal,
+      roughnessMap: textures.felt.roughness,
+      color: 0x4d4f55,
+      roughness: 1,
       metalness: 0,
+      normalScale: new Vector2(1.0, 1.0),
       envMapIntensity: 0.3,
     }),
   );
@@ -463,55 +321,68 @@ export function createMaterials(anisotropy: number): MaterialSet {
   const glass = own(
     shared,
     new MeshPhysicalMaterial({
-      color: 0xffffff,
+      name: 'glass',
+      color: 0xcdd8d5,
       metalness: 0,
-      roughness: 0.05,
-      transmission: 1,
+      roughness: 0.06,
+      transmission: 0.9,
       thickness: 0.03,
-      ior: 1.5,
+      ior: 1.49,
       transparent: true,
       opacity: 1,
-      attenuationColor: new Color(0xbfd2cf),
-      attenuationDistance: 6,
-      envMapIntensity: 1,
-      specularIntensity: 0.9,
+      attenuationColor: new Color(0x9fb3ae),
+      attenuationDistance: 2.4,
+      envMapIntensity: 1.15,
+      specularIntensity: 1,
+      clearcoat: 0.5,
+      clearcoatRoughness: 0.08,
+      side: DoubleSide,
     }),
   );
 
   const vinylTop = own(
     shared,
     new MeshPhysicalMaterial({
-      map: grooveTexture,
+      name: 'vinylTop',
+      map: textures.vinyl.albedo,
+      normalMap: textures.vinyl.normal,
+      roughnessMap: textures.vinyl.roughness,
       color: 0xffffff,
-      roughness: 0.3,
+      roughness: 1,
       metalness: 0,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.16,
-      anisotropy: 0.55,
+      clearcoat: 0.55,
+      clearcoatRoughness: 0.1,
+      anisotropy: 0.5,
       anisotropyRotation: degToRad(90),
-      envMapIntensity: 1.05,
+      normalScale: new Vector2(0.85, 0.85),
+      envMapIntensity: 1.3,
     }),
   );
 
   const vinylEdge = own(
     shared,
     new MeshStandardMaterial({
-      color: 0x0a0a0c,
-      roughness: 0.46,
-      metalness: 0.12,
-      envMapIntensity: 0.8,
+      name: 'vinylEdge',
+      color: 0x08080a,
+      roughness: 0.34,
+      metalness: 0.15,
+      envMapIntensity: 0.9,
     }),
   );
 
   const materials: MaterialSet = {
     walnut,
-    lightWood,
+    oak,
+    lightWood: oak,
     table,
     blackMetal,
     charcoalMetal,
     brushedAluminum,
     darkAluminum,
+    hammertone,
     chrome,
+    copper,
+    brass,
     rubber,
     greyPlastic,
     ivoryPlastic,

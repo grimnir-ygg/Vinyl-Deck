@@ -163,6 +163,25 @@
   outline: none;
 }
 
+.stage-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  pointer-events: none;
+}
+
+.stage-loading__text {
+  margin: 0;
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  color: var(--vd-text-dim);
+  text-transform: uppercase;
+}
+
 .stage-error {
   position: absolute;
   inset: 0;

@@ -15,6 +15,7 @@ import {
 import { ShuffleBag, moveItem, nextIndex, prevIndex } from './audio/playlist';
 import type { SceneView } from './players/base';
 import { createScene, type SceneCallbacks, type VinylScene } from './scene/renderer';
+import { preloadSceneTextures } from './scene/textureLib';
 import {
   activePlayer,
   applySettings,
@@ -87,6 +88,9 @@ const TEMPLATE = `
   </header>
   <main class="stage" id="stage">
     <canvas id="scene" aria-hidden="true"></canvas>
+    <div class="stage-loading" id="stage-loading">
+      <p class="stage-loading__text">Загрузка сцены…</p>
+    </div>
     <div class="stage-error" id="stage-error" hidden>
       <p class="stage-error__title">3D-сцена недоступна</p>
       <p class="stage-error__text">WebGL не запустился. Звук, плейлист и управление с клавиатуры продолжают работать.</p>
@@ -167,6 +171,7 @@ class AppController {
   private readonly liveRegion: HTMLElement;
   private readonly dropHint: HTMLElement;
   private readonly stageError: HTMLElement;
+  private readonly stageLoading: HTMLElement;
   private readonly tabs: HTMLButtonElement[];
 
   private readonly engine: AudioEngine;
@@ -343,6 +348,7 @@ class AppController {
     adapter: SettingsAdapter,
     private readonly tauri: boolean,
     initialSettings: Settings,
+    textureLoadFailed = false,
   ) {
     this.canvas = requireElement<HTMLCanvasElement>(root, '#scene');
     this.fileInput = requireElement<HTMLInputElement>(root, '#file-input');
@@ -354,6 +360,7 @@ class AppController {
     this.liveRegion = requireElement<HTMLElement>(root, '#live-region');
     this.dropHint = requireElement<HTMLElement>(root, '#drop-hint');
     this.stageError = requireElement<HTMLElement>(root, '#stage-error');
+    this.stageLoading = requireElement<HTMLElement>(root, '#stage-loading');
     this.tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('.app-tab'));
 
     this.engine = new AudioEngine({
@@ -367,15 +374,26 @@ class AppController {
       },
     });
 
-    try {
-      this.scene = createScene(this.canvas, this.sceneCallbacks, {
-        initialPlayer: initialSettings.activePlayer,
-      });
-    } catch (error) {
-      console.error('[Vinyl Deck] 3D-сцена не запустилась', error);
+    if (textureLoadFailed) {
       this.scene = null;
+      const errorText = this.stageError.querySelector<HTMLElement>('.stage-error__text');
+      if (errorText) {
+        errorText.textContent =
+          'Не удалось загрузить текстуры сцены. Звук, плейлист и управление с клавиатуры продолжают работать.';
+      }
       this.stageError.hidden = false;
+    } else {
+      try {
+        this.scene = createScene(this.canvas, this.sceneCallbacks, {
+          initialPlayer: initialSettings.activePlayer,
+        });
+      } catch (error) {
+        console.error('[Vinyl Deck] 3D-сцена не запустилась', error);
+        this.scene = null;
+        this.stageError.hidden = false;
+      }
     }
+    this.stageLoading.hidden = true;
 
     this.actions = this.createActions();
     render(h(PanelHost, { actions: this.actions }), this.panelHost);
@@ -1195,7 +1213,14 @@ async function createController(root: HTMLElement): Promise<AppController> {
   const settings = await loadSettings(adapter);
   applySettings(settings);
   reducedMotion.value = prefersReducedMotion();
-  const controller = new AppController(root, adapter, tauri, settings);
+  let textureLoadFailed = false;
+  try {
+    await preloadSceneTextures();
+  } catch (error) {
+    console.error('[Vinyl Deck] не удалось загрузить текстуры сцены', error);
+    textureLoadFailed = true;
+  }
+  const controller = new AppController(root, adapter, tauri, settings, textureLoadFailed);
   await controller.start(settings);
   return controller;
 }
