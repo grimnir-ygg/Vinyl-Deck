@@ -200,28 +200,51 @@ try {
   await send('Page.navigate', { url: `${baseUrl}/` });
   await waitFor(`(() => {
     const canvas = document.querySelector('#scene');
+    const loader = document.querySelector('#stage-loading');
     const track = document.querySelector('.track__title, .a11y-layer__now');
-    return Boolean(canvas && canvas.width > 600 && track);
+    return Boolean(canvas && canvas.width > 600 && loader?.hidden === true && track);
   })()`);
-  await sleep(1800);
+  await sleep(2200);
 
   await shoot('hi-fi');
 
   await pressKey('2', 'Digit2', 50, '2');
-  await sleep(1600);
+  await sleep(1800);
   await shoot('dj');
 
   await pressKey('3', 'Digit3', 51, '3');
-  await sleep(1600);
+  await sleep(1800);
   await shoot('soviet');
 
   await pressKey('1', 'Digit1', 49, '1');
-  await sleep(1500);
+  await sleep(1600);
   await openTab('playlist');
   await shoot('playlist');
 
   await openTab('settings');
   await shoot('settings');
+  // Clicking the active tab again closes the side panel.
+  await openTab('settings');
+
+  // Higher-resolution detail renders of each turntable (no panels open).
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 1920,
+    height: 1200,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await sleep(1400);
+  await pressKey('1', 'Digit1', 49, '1');
+  await sleep(1800);
+  await shoot('details-hi-fi');
+
+  await pressKey('2', 'Digit2', 50, '2');
+  await sleep(1800);
+  await shoot('details-dj');
+
+  await pressKey('3', 'Digit3', 51, '3');
+  await sleep(1800);
+  await shoot('details-soviet');
 
   if (errors.length > 0) {
     console.error('Ошибки в консоли страницы:');
