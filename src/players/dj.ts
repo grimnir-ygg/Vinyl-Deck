@@ -26,6 +26,8 @@ import {
   KEY_ROW_X,
   KEY_ROW_Z,
   KNOB_POS,
+  KNOB_SCALE_SPREAD_COMPACT,
+  KNOB_SCALE_TICKS,
   PLINTH_CENTER_Y,
   PLINTH_DEPTH,
   PLINTH_HEIGHT,
@@ -88,7 +90,26 @@ const LEVER_X = 0.62;
 
 const DECK_WIDTH = PLINTH_WIDTH - 0.035;
 const DECK_DEPTH = PLINTH_DEPTH - 0.02;
-const KNOB_RADIUS = 0.095;
+
+/** Placement constants used by the build and by the clearance tests. */
+export const DJ_LAYOUT = {
+  deckHalfWidth: DECK_WIDTH / 2,
+  deckHalfDepth: DECK_DEPTH / 2,
+  deckCenterZ: 0.05,
+  knobRadius: 0.095,
+  knobSpread: KNOB_SCALE_SPREAD_COMPACT,
+  knobTicks: KNOB_SCALE_TICKS,
+  // The gate is narrow enough to clear the 45 RPM seat on its left; the
+  // invisible lever hit volume stays clear of both the button and the knob.
+  gate: { x: LEVER_X, z: 0.858, halfWidth: 0.068 / 2, halfDepth: 0.105 / 2 },
+  leverHit: { x: LEVER_X, z: 0.865, halfWidth: 0.08 / 2, halfDepth: 0.17 / 2, height: 0.22 },
+  keyBedZ: KEY_ROW_Z + 0.008,
+  keyBedHalfWidth: 0.16 / 2,
+  keyBedHalfDepth: 0.105 / 2,
+  rpmSeatRadius: 0.064,
+} as const;
+
+const KNOB_RADIUS = DJ_LAYOUT.knobRadius;
 
 export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
   const root = new Group();
@@ -233,10 +254,16 @@ export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
 
   // --- Key beds, speed-button seats, knob scale -----------------------------------
   for (const def of KEY_DEFS) {
-    const bedGeometry = createRoundedBox(0.16, 0.008, 0.105, 0.006, 2);
+    const bedGeometry = createRoundedBox(
+      DJ_LAYOUT.keyBedHalfWidth * 2,
+      0.008,
+      DJ_LAYOUT.keyBedHalfDepth * 2,
+      0.006,
+      2,
+    );
     applyBoxUVs(bedGeometry, 0.3);
     const bed = new Mesh(bedGeometry, darkTrim);
-    bed.position.set(KEY_ROW_X[def.id], DECK_TOP + 0.004, KEY_ROW_Z + 0.008);
+    bed.position.set(KEY_ROW_X[def.id], DECK_TOP + 0.004, DJ_LAYOUT.keyBedZ);
     bed.castShadow = true;
     bed.receiveShadow = true;
     staticGroup.add(bed);
@@ -269,25 +296,33 @@ export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
       radius: KNOB_RADIUS,
       ringMaterial: materials.darkAluminum,
       tickMaterial: materials.chrome,
+      ticks: DJ_LAYOUT.knobTicks,
+      spread: DJ_LAYOUT.knobSpread,
     }),
   );
 
   // --- START/STOP lever gate: metal plate, guide rails and travel slot ------------
-  const gateGeometry = createRoundedBox(0.12, 0.012, 0.105, 0.006, 3);
+  const gateGeometry = createRoundedBox(
+    DJ_LAYOUT.gate.halfWidth * 2,
+    0.012,
+    DJ_LAYOUT.gate.halfDepth * 2,
+    0.006,
+    3,
+  );
   applyBoxUVs(gateGeometry, 0.3);
   const gate = new Mesh(gateGeometry, materials.darkAluminum);
-  gate.position.set(LEVER_X, DECK_TOP + 0.004, 0.858);
+  gate.position.set(DJ_LAYOUT.gate.x, DECK_TOP + 0.004, DJ_LAYOUT.gate.z);
   gate.castShadow = true;
   gate.receiveShadow = true;
   staticGroup.add(gate);
   for (const side of [-1, 1]) {
     const rail = new Mesh(new BoxGeometry(0.008, 0.008, 0.088), materials.chrome);
-    rail.position.set(LEVER_X + side * 0.028, DECK_TOP + 0.013, 0.858);
+    rail.position.set(DJ_LAYOUT.gate.x + side * 0.028, DECK_TOP + 0.013, DJ_LAYOUT.gate.z);
     rail.castShadow = true;
     staticGroup.add(rail);
   }
   const slot = new Mesh(new BoxGeometry(0.03, 0.002, 0.088), darkTrim);
-  slot.position.set(LEVER_X, DECK_TOP + 0.011, 0.858);
+  slot.position.set(DJ_LAYOUT.gate.x, DECK_TOP + 0.011, DJ_LAYOUT.gate.z);
   staticGroup.add(slot);
 
   // --- Tonearm rest ----------------------------------------------------------------
@@ -457,7 +492,7 @@ export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
 
   // --- START / STOP lever ------------------------------------------------------------------
   const leverPivot = new Group();
-  leverPivot.position.set(LEVER_X, DECK_TOP + 0.012, 0.858);
+  leverPivot.position.set(LEVER_X, DECK_TOP + 0.012, DJ_LAYOUT.gate.z);
   const leverArmGeometry = createRoundedBox(0.034, 0.125, 0.03, 0.006, 3);
   applyBoxUVs(leverArmGeometry, 0.25);
   const leverArmMaterial = materials.charcoalMetal.clone();
@@ -472,8 +507,14 @@ export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
   leverPivot.add(leverArm, leverCap);
   root.add(leverPivot);
 
-  const leverHit = createHitVolume(new BoxGeometry(0.11, 0.22, 0.2));
-  leverHit.position.set(LEVER_X, DECK_TOP + 0.1, KEY_ROW_Z);
+  const leverHit = createHitVolume(
+    new BoxGeometry(
+      DJ_LAYOUT.leverHit.halfWidth * 2,
+      DJ_LAYOUT.leverHit.height,
+      DJ_LAYOUT.leverHit.halfDepth * 2,
+    ),
+  );
+  leverHit.position.set(DJ_LAYOUT.leverHit.x, DECK_TOP + 0.1, DJ_LAYOUT.leverHit.z);
   root.add(leverHit);
   registerControl(refs, 'motor', leverHit);
 

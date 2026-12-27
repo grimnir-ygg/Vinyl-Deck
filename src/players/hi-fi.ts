@@ -16,6 +16,8 @@ import {
   KEY_ROW_X,
   KEY_ROW_Z,
   KNOB_POS,
+  KNOB_SCALE_SPREAD,
+  KNOB_SCALE_TICKS,
   PLINTH_CENTER_Y,
   PLINTH_DEPTH,
   PLINTH_HEIGHT,
@@ -74,7 +76,29 @@ const KEY_DEFS: Array<{ id: PlayerCommand; label: string }> = [
 /** Inset deck plate leaves a thin rim of walnut around the brushed top. */
 const DECK_WIDTH = PLINTH_WIDTH - 0.035;
 const DECK_DEPTH = PLINTH_DEPTH - 0.02;
-const KNOB_RADIUS = 0.09;
+
+/** Placement constants used by the build and by the clearance tests. */
+export const HIFI_LAYOUT = {
+  deckHalfWidth: DECK_WIDTH / 2,
+  deckHalfDepth: DECK_DEPTH / 2,
+  deckCenterZ: 0.05,
+  knobRadius: 0.09,
+  knobSpread: KNOB_SCALE_SPREAD,
+  knobTicks: KNOB_SCALE_TICKS,
+  frontTrimZ: 0.9365,
+  frontTrimHalfDepth: 0.004,
+  frontTrimHalfWidth: 0.9,
+  sideTrimX: 0.976,
+  sideTrimHalfWidth: 0.004,
+  sideTrimZMin: 0.05 - 0.86,
+  sideTrimZMax: 0.05 + 0.86,
+  keyBedZ: KEY_ROW_Z,
+  keyBedHalfWidth: 0.168 / 2,
+  keyBedHalfDepth: 0.126 / 2,
+  rpmSeatRadius: 0.064,
+} as const;
+
+const KNOB_RADIUS = HIFI_LAYOUT.knobRadius;
 
 export function buildHiFiPlayer(materials: MaterialSet): PlayerBuild {
   const root = new Group();
@@ -119,12 +143,18 @@ export function buildHiFiPlayer(materials: MaterialSet): PlayerBuild {
   staticGroup.add(deckPlate);
 
   // Polished chrome beading inlaid along the plate edges.
-  const frontTrim = new Mesh(new BoxGeometry(1.8, 0.002, 0.008), materials.chrome);
-  frontTrim.position.set(0, DECK_TOP + 0.001, 0.9365);
+  const frontTrim = new Mesh(
+    new BoxGeometry(HIFI_LAYOUT.frontTrimHalfWidth * 2, 0.002, HIFI_LAYOUT.frontTrimHalfDepth * 2),
+    materials.chrome,
+  );
+  frontTrim.position.set(0, DECK_TOP + 0.001, HIFI_LAYOUT.frontTrimZ);
   frontTrim.receiveShadow = true;
   staticGroup.add(frontTrim);
-  for (const x of [-0.976, 0.976]) {
-    const sideTrim = new Mesh(new BoxGeometry(0.008, 0.002, 1.72), materials.chrome);
+  for (const x of [-HIFI_LAYOUT.sideTrimX, HIFI_LAYOUT.sideTrimX]) {
+    const sideTrim = new Mesh(
+      new BoxGeometry(HIFI_LAYOUT.sideTrimHalfWidth * 2, 0.002, 1.72),
+      materials.chrome,
+    );
     sideTrim.position.set(x, DECK_TOP + 0.001, 0.05);
     sideTrim.receiveShadow = true;
     staticGroup.add(sideTrim);
@@ -229,6 +259,8 @@ export function buildHiFiPlayer(materials: MaterialSet): PlayerBuild {
       radius: KNOB_RADIUS,
       ringMaterial: materials.darkAluminum,
       tickMaterial: materials.chrome,
+      ticks: HIFI_LAYOUT.knobTicks,
+      spread: HIFI_LAYOUT.knobSpread,
     }),
   );
 

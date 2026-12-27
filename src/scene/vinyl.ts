@@ -15,15 +15,21 @@ import {
   MAT_HEIGHT,
   PLATTER_HEIGHT,
   PLATTER_TOP,
-  UI_FONT,
   VINYL_BOTTOM,
   VINYL_RADIUS,
   VINYL_THICKNESS,
   VINYL_TOP,
-  drawWrappedCenteredText,
 } from '../players/base';
 import type { Track } from '../types/track';
+import { drawArcText } from '../utils/arcText';
 import { latheProfile, planarRadialUVs } from './geometry';
+import {
+  LABEL_ART,
+  LABEL_CENTER,
+  LABEL_PAPER_RADIUS,
+  createCanvasTextMeasure,
+  layoutLabelText,
+} from './labelLayout';
 import { createCanvasSurface, type MaterialSet } from './materials';
 
 const LABEL_SIZE = 1024;
@@ -81,13 +87,13 @@ function paintPaperGrain(ctx: CanvasRenderingContext2D): void {
   };
   ctx.save();
   ctx.beginPath();
-  ctx.arc(256, 256, 188, 0, Math.PI * 2);
+  ctx.arc(LABEL_CENTER, LABEL_CENTER, LABEL_PAPER_RADIUS, 0, Math.PI * 2);
   ctx.clip();
   for (let index = 0; index < 1400; index += 1) {
     const angle = random() * Math.PI * 2;
-    const radius = Math.sqrt(random()) * 188;
-    const x = 256 + Math.cos(angle) * radius;
-    const y = 256 + Math.sin(angle) * radius;
+    const radius = Math.sqrt(random()) * LABEL_PAPER_RADIUS;
+    const x = LABEL_CENTER + Math.cos(angle) * radius;
+    const y = LABEL_CENTER + Math.sin(angle) * radius;
     const radiusPx = 0.25 + random() * 0.9;
     const light = random() > 0.5;
     ctx.fillStyle = light
@@ -154,18 +160,18 @@ function paintLabel(
   // Inner paper disc.
   ctx.fillStyle = LABEL_PAPER;
   ctx.beginPath();
-  ctx.arc(cx, cy, 188, 0, Math.PI * 2);
+  ctx.arc(cx, cy, LABEL_PAPER_RADIUS, 0, Math.PI * 2);
   ctx.fill();
   paintPaperGrain(ctx);
   ctx.strokeStyle = options.labelColor;
   ctx.lineWidth = 7;
   ctx.beginPath();
-  ctx.arc(cx, cy, 188, 0, Math.PI * 2);
+  ctx.arc(cx, cy, LABEL_PAPER_RADIUS, 0, Math.PI * 2);
   ctx.stroke();
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
   ctx.lineWidth = 0.8;
   ctx.beginPath();
-  ctx.arc(cx, cy, 183.5, 0, Math.PI * 2);
+  ctx.arc(cx, cy, LABEL_PAPER_RADIUS - 4.5, 0, Math.PI * 2);
   ctx.stroke();
 
   // Small tick marks around the ring.
@@ -181,15 +187,9 @@ function paintLabel(
     ctx.restore();
   }
 
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = options.labelInk;
-  ctx.font = `700 20px ${UI_FONT}`;
-  ctx.fillText(options.brand.toUpperCase(), cx, 94);
-
   // Cover art or procedural record emblem.
-  const artY = 208;
-  const artR = 82;
+  const artY = LABEL_ART.centerY;
+  const artR = LABEL_ART.radius;
   ctx.save();
   ctx.beginPath();
   ctx.arc(cx, artY, artR, 0, Math.PI * 2);
@@ -241,19 +241,34 @@ function paintLabel(
   ctx.arc(cx, artY, artR, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Title, artist and footer.
-  ctx.fillStyle = LABEL_TEXT;
-  ctx.font = `700 33px ${UI_FONT}`;
-  const title = track?.title?.trim() || 'Нет трека';
-  const lineCount = drawWrappedCenteredText(ctx, title, cx, 338, 318, 34, 2);
-  ctx.font = `500 23px ${UI_FONT}`;
-  ctx.fillStyle = '#3b3025';
-  const artist = track?.artist?.trim() || 'Vinyl Deck';
-  ctx.fillText(artist.slice(0, 30), cx, 338 + (lineCount - 1) * 34 + 40);
-
-  ctx.font = `600 15px ${UI_FONT}`;
-  ctx.fillStyle = options.labelInk;
-  ctx.fillText('33⅓ RPM · STEREO', cx, 462);
+  // Curved lettering: brand over the top, title/artist/footer along the
+  // bottom arcs. Every line is fitted to its chord budget, so no text can
+  // reach the round paper border.
+  const lines = layoutLabelText(createCanvasTextMeasure(ctx), {
+    brand: options.brand,
+    title: track?.title?.trim() || 'Нет трека',
+    artist: track?.artist?.trim() || 'Vinyl Deck',
+    footer: '33⅓ RPM · STEREO',
+  });
+  for (const line of lines) {
+    ctx.font = line.font;
+    ctx.fillStyle =
+      line.kind === 'brand'
+        ? options.labelColor
+        : line.kind === 'title'
+          ? LABEL_TEXT
+          : line.kind === 'artist'
+            ? '#3b3025'
+            : 'rgba(59, 48, 37, 0.82)';
+    drawArcText(ctx, line.text, {
+      cx: LABEL_CENTER,
+      cy: LABEL_CENTER,
+      radius: line.radius,
+      centerAngle: line.centerAngle,
+      orientation: line.orientation,
+      letterSpacing: line.letterSpacing,
+    });
+  }
 
   // Spindle hole.
   ctx.fillStyle = '#08080a';

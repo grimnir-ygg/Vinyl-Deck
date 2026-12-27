@@ -7,14 +7,7 @@ import { createContactShadow, createFoot, createLedBezel } from '../scene/parts'
 import { TonearmAnimator, createTonearm } from '../scene/tonearm';
 import { createVinyl } from '../scene/vinyl';
 import type { PlayerCommand } from '../types/player';
-import {
-  DEFAULT_NEEDLE_RANGE,
-  clamp01,
-  damp,
-  lerp,
-  rmsToNeedle,
-  volumeToKnobAngle,
-} from '../utils/math';
+import { clamp01, damp, rmsToNeedle, volumeToKnobAngle } from '../utils/math';
 import {
   DECK_PLATE_HEIGHT,
   DECK_TOP,
@@ -23,6 +16,8 @@ import {
   KEY_ROW_X,
   KEY_ROW_Z,
   KNOB_POS,
+  KNOB_SCALE_SPREAD,
+  KNOB_SCALE_TICKS,
   PLINTH_CENTER_Y,
   PLINTH_DEPTH,
   PLINTH_HEIGHT,
@@ -37,7 +32,6 @@ import {
   RPM_33_POS,
   RPM_45_POS,
   TONEARM_PIVOT_Y,
-  UI_FONT,
   createBaseRefs,
   createCanvasPanel,
   createDisplayConsole,
@@ -59,6 +53,7 @@ import {
   type PlayerBuild,
   type SceneView,
 } from './base';
+import { VU_HEIGHT, VU_SCALE, VU_WIDTH, drawVuFace } from './vuFace';
 
 const KEY_DEFS: Array<{ id: PlayerCommand; label: string }> = [
   { id: 'play-pause', label: 'ПУСК' },
@@ -70,269 +65,36 @@ const KEY_DEFS: Array<{ id: PlayerCommand; label: string }> = [
 
 const SERIF_FONT = "Georgia, 'Times New Roman', serif";
 
-/** VU face is authored in a 512×256 dial space and rasterised at 2× density. */
-const VU_WIDTH = 512;
-const VU_HEIGHT = 256;
-const VU_SCALE = 2;
-const VU_CX = VU_WIDTH / 2;
-const VU_CY = 204;
-const VU_RADIUS = 152;
-const DB_FLOOR = DEFAULT_NEEDLE_RANGE.floorDb;
 const VU_PLANE_WIDTH = 0.44;
 const VU_PLANE_HEIGHT = 0.22;
 
 const DECK_WIDTH = PLINTH_WIDTH - 0.04;
 const DECK_DEPTH = PLINTH_DEPTH - 0.04;
-const KNOB_RADIUS = 0.102;
 
-const VU_TICKS: Array<{ db: number; label?: string; major: boolean }> = [
-  { db: -40, major: true },
-  { db: -30, major: false },
-  { db: -20, label: '-20', major: true },
-  { db: -15, major: false },
-  { db: -10, label: '-10', major: true },
-  { db: -7, major: false },
-  { db: -5, label: '-5', major: true },
-  { db: -3, label: '-3', major: true },
-  { db: -1, major: false },
-  { db: 0, label: '0', major: true },
-];
+/** Placement constants used by the build and by the clearance tests. */
+export const SOVIET_LAYOUT = {
+  deckHalfWidth: DECK_WIDTH / 2,
+  deckHalfDepth: DECK_DEPTH / 2,
+  deckCenterZ: 0.05,
+  knobRadius: 0.102,
+  knobSpread: KNOB_SCALE_SPREAD,
+  knobTicks: KNOB_SCALE_TICKS,
+  trim: {
+    frontZ: 0.05 + DECK_DEPTH / 2 + 0.002,
+    frontHalfDepth: 0.014 / 2,
+    frontHalfWidth: (PLINTH_WIDTH - 0.13) / 2,
+    sideX: DECK_WIDTH / 2 - 0.012,
+    sideHalfWidth: 0.01 / 2,
+    sideZMin: 0.05 - (DECK_DEPTH - 0.09) / 2,
+    sideZMax: 0.05 + (DECK_DEPTH - 0.09) / 2,
+  },
+  keyBedZ: KEY_ROW_Z,
+  keyBedHalfWidth: 0.172 / 2,
+  keyBedHalfDepth: 0.132 / 2,
+  rpmSeatRadius: 0.066,
+} as const;
 
-function vuAngleForDb(db: number): number {
-  return lerp(
-    DEFAULT_NEEDLE_RANGE.minAngle,
-    DEFAULT_NEEDLE_RANGE.maxAngle,
-    clamp01((db - DB_FLOOR) / -DB_FLOOR),
-  );
-}
-
-function vuPoint(angle: number, radius: number): { x: number; y: number } {
-  return {
-    x: VU_CX + Math.sin(angle) * radius,
-    y: VU_CY - Math.cos(angle) * radius,
-  };
-}
-
-// Deterministic paper stock for the dial: a tileable speckle of warm fibres
-// and age spots laid over the backlit cream gradient.
-let paperTile: HTMLCanvasElement | null = null;
-function getPaperTile(): HTMLCanvasElement | null {
-  if (paperTile) {
-    return paperTile;
-  }
-  const tile = document.createElement('canvas');
-  tile.width = 192;
-  tile.height = 96;
-  const brush = tile.getContext('2d');
-  if (!brush) {
-    return null;
-  }
-  let seed = 0x51f15e;
-  const next = (): number => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return seed / 0x100000000;
-  };
-  for (let index = 0; index < 1500; index += 1) {
-    const x = next() * tile.width;
-    const y = next() * tile.height;
-    const length = 0.6 + next() * 2.4;
-    const dark = next() > 0.42;
-    const alpha = 0.025 + next() * 0.06;
-    brush.fillStyle = dark ? `rgba(74, 50, 24, ${alpha})` : `rgba(255, 248, 226, ${alpha})`;
-    brush.fillRect(x, y, length, 0.7);
-  }
-  for (let index = 0; index < 26; index += 1) {
-    const x = next() * tile.width;
-    const y = next() * tile.height;
-    const r = 0.6 + next() * 1.6;
-    brush.fillStyle = `rgba(112, 74, 32, ${0.035 + next() * 0.04})`;
-    brush.beginPath();
-    brush.arc(x, y, r, 0, Math.PI * 2);
-    brush.fill();
-  }
-  paperTile = tile;
-  return tile;
-}
-
-function drawVuFace(ctx: CanvasRenderingContext2D, needleAngle: number): void {
-  const w = VU_WIDTH;
-  const h = VU_HEIGHT;
-  ctx.setTransform(VU_SCALE, 0, 0, VU_SCALE, 0, 0);
-
-  // Warm backlit dial glass: cream centre, amber falloff at the edges.
-  const glow = ctx.createRadialGradient(w * 0.5, h * 0.36, 18, w * 0.5, h * 0.5, w * 0.62);
-  glow.addColorStop(0, '#f0e1c0');
-  glow.addColorStop(0.55, '#e2cda2');
-  glow.addColorStop(0.86, '#b9965f');
-  glow.addColorStop(1, '#74572f');
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, w, h);
-
-  // Paper grain and faint age mottling under the printed scale.
-  const tile = getPaperTile();
-  if (tile && typeof ctx.createPattern === 'function') {
-    const pattern = ctx.createPattern(tile, 'repeat');
-    if (pattern) {
-      ctx.fillStyle = pattern;
-      ctx.fillRect(0, 0, w, h);
-    }
-  }
-
-  // Dial lettering.
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#241a0f';
-  ctx.font = `700 34px ${SERIF_FONT}`;
-  ctx.textAlign = 'center';
-  ctx.fillText('ВЕРСТА', VU_CX, 34);
-  ctx.font = `600 11px ${UI_FONT}`;
-  ctx.fillStyle = '#4b371d';
-  ctx.fillText('И Н Д И К А Т О Р   У Р О В Н Я', VU_CX, 57);
-  ctx.font = `700 17px ${UI_FONT}`;
-  ctx.fillStyle = '#46341c';
-  ctx.textAlign = 'left';
-  ctx.fillText('VU', 30, 32);
-  ctx.textAlign = 'right';
-  ctx.fillText('СТЕРЕО', w - 30, 32);
-
-  // Hairline rule between header and scale.
-  ctx.strokeStyle = 'rgba(46, 32, 16, 0.5)';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(26, 68);
-  ctx.lineTo(w - 26, 68);
-  ctx.stroke();
-
-  // Scale arc and red overload zone.
-  const aMin = DEFAULT_NEEDLE_RANGE.minAngle;
-  const aMax = DEFAULT_NEEDLE_RANGE.maxAngle;
-  ctx.lineCap = 'butt';
-  ctx.beginPath();
-  ctx.arc(VU_CX, VU_CY, VU_RADIUS, -Math.PI / 2 + aMin, -Math.PI / 2 + aMax);
-  ctx.strokeStyle = '#241a0f';
-  ctx.lineWidth = 7;
-  ctx.stroke();
-
-  const redStart = vuAngleForDb(-3);
-  ctx.beginPath();
-  ctx.arc(VU_CX, VU_CY, VU_RADIUS + 9, -Math.PI / 2 + redStart, -Math.PI / 2 + aMax);
-  ctx.strokeStyle = '#8f2314';
-  ctx.lineWidth = 15;
-  ctx.stroke();
-
-  // Fine secondary tick comb between the labelled marks.
-  ctx.strokeStyle = 'rgba(46, 32, 16, 0.55)';
-  ctx.lineWidth = 1.6;
-  for (let db = -38; db <= 0; db += 1) {
-    if (VU_TICKS.some((tick) => Math.abs(tick.db - db) < 0.5)) {
-      continue;
-    }
-    const angle = vuAngleForDb(db);
-    const inner = vuPoint(angle, VU_RADIUS - 10);
-    const outer = vuPoint(angle, VU_RADIUS);
-    ctx.beginPath();
-    ctx.moveTo(inner.x, inner.y);
-    ctx.lineTo(outer.x, outer.y);
-    ctx.stroke();
-  }
-
-  // Ticks and figure labels. Only the -20, -10 and 0 marks carry numbers:
-  // the dB scale compresses toward full deflection, so more labels would
-  // collide at the size the meter is shown on screen.
-  for (const tick of VU_TICKS) {
-    const angle = vuAngleForDb(tick.db);
-    const inner = vuPoint(angle, VU_RADIUS - (tick.major ? 30 : 17));
-    const outer = vuPoint(angle, VU_RADIUS);
-    const overload = tick.db > -3;
-    ctx.beginPath();
-    ctx.moveTo(inner.x, inner.y);
-    ctx.lineTo(outer.x, outer.y);
-    ctx.strokeStyle = overload ? '#841d10' : '#241a0f';
-    ctx.lineWidth = tick.major ? 9 : 5;
-    ctx.stroke();
-
-    if (tick.label === '-20' || tick.label === '-10' || tick.label === '0') {
-      const labelPoint = vuPoint(angle, VU_RADIUS - 66);
-      ctx.font = `700 ${tick.label === '0' ? 52 : 44}px ${SERIF_FONT}`;
-      ctx.fillStyle = overload ? '#841d10' : '#241a0f';
-      ctx.textAlign = 'center';
-      ctx.fillText(tick.label, labelPoint.x, labelPoint.y + 4);
-    }
-  }
-
-  // Scale captions set into the lower arc.
-  ctx.font = `700 12px ${UI_FONT}`;
-  ctx.fillStyle = '#7a2415';
-  ctx.textAlign = 'center';
-  ctx.fillText('+3', VU_CX + 106, 150);
-  ctx.fillStyle = 'rgba(56, 40, 20, 0.7)';
-  ctx.fillText('dB', VU_CX, 174);
-
-  // Fine print along the bottom edge of the dial.
-  ctx.font = `700 15px ${UI_FONT}`;
-  ctx.fillStyle = 'rgba(56, 40, 20, 0.82)';
-  ctx.textAlign = 'center';
-  ctx.fillText('ПЕРЕМЕННЫЙ ТОК · 50 ГЦ', VU_CX, h - 18);
-
-  // Needle with a soft cast shadow.
-  ctx.save();
-  ctx.lineCap = 'round';
-  const tail = vuPoint(needleAngle + Math.PI, 38);
-  const tip = vuPoint(needleAngle, VU_RADIUS - 4);
-  ctx.strokeStyle = 'rgba(40, 25, 10, 0.22)';
-  ctx.lineWidth = 11;
-  ctx.beginPath();
-  ctx.moveTo(VU_CX + 6, VU_CY + 6);
-  ctx.lineTo(tip.x + 8, tip.y + 6);
-  ctx.stroke();
-  ctx.strokeStyle = '#17120c';
-  ctx.lineWidth = 9;
-  ctx.beginPath();
-  ctx.moveTo(tail.x, tail.y);
-  ctx.lineTo(tip.x, tip.y);
-  ctx.stroke();
-  ctx.strokeStyle = '#3c2f20';
-  ctx.lineWidth = 13;
-  ctx.beginPath();
-  ctx.moveTo(tail.x, tail.y);
-  ctx.lineTo(VU_CX, VU_CY);
-  ctx.stroke();
-  ctx.fillStyle = '#211912';
-  ctx.beginPath();
-  ctx.arc(VU_CX, VU_CY, 21, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#b3924f';
-  ctx.beginPath();
-  ctx.arc(VU_CX, VU_CY, 8, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-
-  // Glass sheen across the upper-left corner.
-  const sheen = ctx.createLinearGradient(0, 0, w * 0.7, h * 0.9);
-  sheen.addColorStop(0, 'rgba(255, 252, 240, 0.2)');
-  sheen.addColorStop(0.35, 'rgba(255, 252, 240, 0.04)');
-  sheen.addColorStop(1, 'rgba(255, 252, 240, 0)');
-  ctx.fillStyle = sheen;
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(w * 0.56, 0);
-  ctx.lineTo(w * 0.22, h);
-  ctx.lineTo(0, h);
-  ctx.closePath();
-  ctx.fill();
-
-  // Inset bezel shadow and frame.
-  const vignette = ctx.createRadialGradient(w / 2, h / 2, h * 0.42, w / 2, h / 2, w * 0.62);
-  vignette.addColorStop(0, 'rgba(20, 12, 4, 0)');
-  vignette.addColorStop(1, 'rgba(20, 12, 4, 0.34)');
-  ctx.fillStyle = vignette;
-  ctx.fillRect(0, 0, w, h);
-  ctx.strokeStyle = '#1d1812';
-  ctx.lineWidth = 8;
-  ctx.strokeRect(4, 4, w - 8, h - 8);
-  ctx.strokeStyle = 'rgba(214, 188, 138, 0.52)';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(11, 11, w - 22, h - 22);
-}
+const KNOB_RADIUS = SOVIET_LAYOUT.knobRadius;
 
 export function buildSovietPlayer(materials: MaterialSet): PlayerBuild {
   const root = new Group();
@@ -390,19 +152,33 @@ export function buildSovietPlayer(materials: MaterialSet): PlayerBuild {
   deckPlate.receiveShadow = true;
   staticGroup.add(deckPlate);
 
-  // Brushed aluminium trim: front lip and slim side bindings.
-  const trimGeometry = createRoundedBox(PLINTH_WIDTH - 0.13, 0.008, 0.02, 0.003, 2);
+  // Brushed aluminium trim: a slim lip wrapped over the front edge of the deck
+  // plus narrow side bindings. Sitting on the edge face keeps the lip clear of
+  // the key beds, speed seats and the volume knob scale.
+  const trimGeometry = createRoundedBox(
+    SOVIET_LAYOUT.trim.frontHalfWidth * 2,
+    0.006,
+    SOVIET_LAYOUT.trim.frontHalfDepth * 2,
+    0.003,
+    2,
+  );
   applyBoxUVs(trimGeometry, 0.4);
   const deckTrim = new Mesh(trimGeometry, materials.brushedAluminum);
-  deckTrim.position.set(0, DECK_TOP + 0.002, 0.912);
+  deckTrim.position.set(0, DECK_TOP - 0.003, SOVIET_LAYOUT.trim.frontZ);
   deckTrim.castShadow = true;
   deckTrim.receiveShadow = true;
   staticGroup.add(deckTrim);
   for (const side of [-1, 1]) {
-    const sideTrimGeometry = createRoundedBox(0.01, 0.004, DECK_DEPTH - 0.09, 0.002, 2);
+    const sideTrimGeometry = createRoundedBox(
+      SOVIET_LAYOUT.trim.sideHalfWidth * 2,
+      0.004,
+      DECK_DEPTH - 0.09,
+      0.002,
+      2,
+    );
     applyBoxUVs(sideTrimGeometry, 0.4);
     const sideTrim = new Mesh(sideTrimGeometry, materials.brushedAluminum);
-    sideTrim.position.set(side * (DECK_WIDTH / 2 - 0.012), DECK_TOP + 0.001, 0.05);
+    sideTrim.position.set(side * SOVIET_LAYOUT.trim.sideX, DECK_TOP + 0.001, 0.05);
     sideTrim.receiveShadow = true;
     staticGroup.add(sideTrim);
   }
@@ -515,6 +291,8 @@ export function buildSovietPlayer(materials: MaterialSet): PlayerBuild {
       radius: KNOB_RADIUS,
       ringMaterial: materials.brushedAluminum,
       tickMaterial: darkTrim,
+      ticks: SOVIET_LAYOUT.knobTicks,
+      spread: SOVIET_LAYOUT.knobSpread,
     }),
   );
 

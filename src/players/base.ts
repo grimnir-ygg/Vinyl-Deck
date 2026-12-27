@@ -30,8 +30,34 @@ import {
 import type { TonearmAnimator, TonearmRig } from '../scene/tonearm';
 import type { FpsCap, PlayerCommand, PlayerId, Rpm } from '../types/player';
 import type { Track } from '../types/track';
+import { wrapTextToLines } from '../utils/arcText';
 import { clamp01, damp, positiveModulo } from '../utils/math';
 import { formatTime } from '../utils/time';
+import {
+  KNOB_FLANGE_RADIUS,
+  KNOB_HIT_RADIUS,
+  KNOB_SCALE_RING_BORE,
+  KNOB_SCALE_RING_CHAMFER,
+  KNOB_SCALE_RING_FLOOR,
+  KNOB_SCALE_RING_INNER,
+  KNOB_SCALE_RING_LIP,
+  KNOB_SCALE_RING_OUTER,
+  KNOB_SCALE_SPREAD,
+  KNOB_SCALE_TICK_LENGTH,
+  KNOB_SCALE_TICK_WIDTH,
+  KNOB_SCALE_TICKS,
+  knobFootprint,
+} from './knobFootprint';
+
+export {
+  KNOB_POS,
+  KNOB_SCALE_SPREAD,
+  KNOB_SCALE_SPREAD_COMPACT,
+  KNOB_SCALE_TICKS,
+  knobFootprint,
+  type KnobFootprint,
+  type KnobTickFootprint,
+} from './knobFootprint';
 
 // ---------------------------------------------------------------------------
 // Dimensions shared by all turntable models (scene units, Y is up)
@@ -71,7 +97,6 @@ export const KEY_ROW_X: Record<PlayerCommand, number> = {
 };
 export const RPM_33_POS = { x: 0.36, z: 0.845 };
 export const RPM_45_POS = { x: 0.52, z: 0.845 };
-export const KNOB_POS = { x: 0.8, z: 0.8 };
 
 export const DISPLAY_POS = { x: -0.73, y: DECK_TOP + 0.032, z: -0.665 };
 export const DISPLAY_TILT = 0.38;
@@ -263,45 +288,11 @@ export function drawWrappedCenteredText(
   lineHeight: number,
   maxLines: number,
 ): number {
-  const words = text.trim().split(/\s+/).filter(Boolean);
-  const lines: string[] = [];
-  let current = '';
-
-  for (const word of words) {
-    const candidate = current ? `${current} ${word}` : word;
-    if (ctx.measureText(candidate).width <= maxWidth || !current) {
-      if (!current && ctx.measureText(word).width > maxWidth) {
-        let cut = word;
-        while (cut.length > 1 && ctx.measureText(`${cut}…`).width > maxWidth) {
-          cut = cut.slice(0, -1);
-        }
-        lines.push(`${cut}…`);
-        current = '';
-      } else {
-        current = candidate;
-      }
-    } else {
-      lines.push(current);
-      current = word;
-    }
-  }
-  if (current) {
-    lines.push(current);
-  }
-
-  const visible = lines.slice(0, maxLines);
-  if (lines.length > maxLines && visible.length > 0) {
-    let last = visible[visible.length - 1] ?? '';
-    while (last.length > 1 && ctx.measureText(`${last}…`).width > maxWidth) {
-      last = last.slice(0, -1);
-    }
-    visible[visible.length - 1] = `${last}…`;
-  }
-
-  visible.forEach((line, index) => {
+  const { lines } = wrapTextToLines(ctx, text, maxWidth, maxLines);
+  lines.forEach((line, index) => {
     ctx.fillText(line, cx, startY + index * lineHeight);
   });
-  return visible.length;
+  return lines.length;
 }
 
 // ---------------------------------------------------------------------------
@@ -612,9 +603,9 @@ export function createKnob(options: KnobOptions): KnobHandle {
     latheProfile(
       [
         [0, 0],
-        [r * 1.18, 0],
-        [r * 1.22, h * 0.05],
-        [r * 1.18, h * 0.12],
+        [r * (KNOB_FLANGE_RADIUS - 0.04), 0],
+        [r * KNOB_FLANGE_RADIUS, h * 0.05],
+        [r * (KNOB_FLANGE_RADIUS - 0.04), h * 0.12],
         [r * 1.02, h * 0.14],
       ],
       48,
@@ -696,7 +687,10 @@ export function createKnob(options: KnobOptions): KnobHandle {
   indicator.castShadow = false;
 
   const hitMaterial = new MeshBasicMaterial({ visible: false });
-  const hit = new Mesh(new CylinderGeometry(r * 1.22, r * 1.22, 0.12, 12), hitMaterial);
+  const hit = new Mesh(
+    new CylinderGeometry(r * KNOB_HIT_RADIUS, r * KNOB_HIT_RADIUS, 0.12, 12),
+    hitMaterial,
+  );
   hit.position.y = 0.05;
 
   group.add(indicator, hit);
@@ -1171,12 +1165,12 @@ export function createKnobScale(options: KnobScaleOptions): Group {
   const ring = new Mesh(
     latheProfile(
       [
-        [r * 1.24, 0],
-        [r * 1.42, 0],
-        [r * 1.45, 0.0028],
-        [r * 1.4, 0.0055],
-        [r * 1.25, 0.0055],
-        [r * 1.22, 0.003],
+        [r * KNOB_SCALE_RING_CHAMFER, 0],
+        [r * KNOB_SCALE_RING_LIP, 0],
+        [r * KNOB_SCALE_RING_OUTER, 0.0028],
+        [r * KNOB_SCALE_RING_FLOOR, 0.0055],
+        [r * KNOB_SCALE_RING_BORE, 0.0055],
+        [r * KNOB_SCALE_RING_INNER, 0.003],
       ],
       64,
     ),
@@ -1185,15 +1179,21 @@ export function createKnobScale(options: KnobScaleOptions): Group {
   ring.receiveShadow = true;
   group.add(ring);
 
-  const count = options.ticks ?? 11;
-  const spread = options.spread ?? (135 * Math.PI) / 180;
-  const tickRadius = r * 1.6;
-  for (let index = 0; index < count; index += 1) {
-    const angle = -spread + (2 * spread * index) / (count - 1);
-    const tick = new Mesh(new BoxGeometry(0.004, 0.003, 0.018), options.tickMaterial);
-    // 0 rad points toward the back of the deck; ticks fan out to ±spread.
-    tick.position.set(Math.sin(angle) * tickRadius, 0.0016, -Math.cos(angle) * tickRadius);
-    tick.rotation.y = Math.PI - angle;
+  const footprint = knobFootprint(
+    r,
+    { x: 0, z: 0 },
+    {
+      ticks: options.ticks ?? KNOB_SCALE_TICKS,
+      spread: options.spread ?? KNOB_SCALE_SPREAD,
+    },
+  );
+  for (const mark of footprint.ticks) {
+    const tick = new Mesh(
+      new BoxGeometry(KNOB_SCALE_TICK_WIDTH, 0.003, KNOB_SCALE_TICK_LENGTH),
+      options.tickMaterial,
+    );
+    tick.position.set(mark.center.x, 0.0016, mark.center.z);
+    tick.rotation.y = Math.PI - mark.angle;
     group.add(tick);
   }
   return group;
