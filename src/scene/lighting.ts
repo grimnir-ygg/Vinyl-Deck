@@ -25,48 +25,48 @@ interface LightingPalette {
 
 const PALETTES: Record<LightingStyle, LightingPalette> = {
   hifi: {
-    keyColor: 0xffe2c0,
-    keyIntensity: 1.62,
-    fillColor: 0xa9c2dd,
-    fillIntensity: 0.36,
+    keyColor: 0xffe9d2,
+    keyIntensity: 1.55,
+    fillColor: 0xb4c9e2,
+    fillIntensity: 0.5,
     rimColor: 0xffc487,
-    rimIntensity: 0.85,
-    hemiSky: 0xa9b6c6,
+    rimIntensity: 0.62,
+    hemiSky: 0xa8b6c8,
     hemiGround: 0x24170f,
-    hemiIntensity: 0.27,
-    keyPosition: [2.4, 4.2, 2.7],
-    fillPosition: [-2.9, 2.1, 1.9],
-    rimPosition: [-1.8, 2.7, -3.0],
-    warmLamp: { position: [-0.45, 0.52, -0.45], color: 0xffb060, intensity: 0.35, distance: 1.8 },
+    hemiIntensity: 0.32,
+    keyPosition: [2.6, 4.3, 2.8],
+    fillPosition: [-2.6, 2.4, 3.2],
+    rimPosition: [-1.9, 2.8, -3.0],
+    warmLamp: { position: [-0.45, 0.55, -0.42], color: 0xffb060, intensity: 0.26, distance: 1.7 },
   },
   dj: {
-    keyColor: 0xdde9ff,
-    keyIntensity: 1.95,
-    fillColor: 0x6f8cff,
-    fillIntensity: 0.6,
-    rimColor: 0xff5348,
-    rimIntensity: 1.05,
-    hemiSky: 0x8b9cc0,
+    keyColor: 0xe2ecff,
+    keyIntensity: 1.85,
+    fillColor: 0x8fa8ff,
+    fillIntensity: 0.5,
+    rimColor: 0xff6a58,
+    rimIntensity: 0.08,
+    hemiSky: 0x9aa9c6,
     hemiGround: 0x0b0d14,
-    hemiIntensity: 0.32,
-    keyPosition: [-2.1, 4.1, 2.9],
-    fillPosition: [2.9, 1.9, 1.6],
-    rimPosition: [1.6, 2.9, -3.1],
+    hemiIntensity: 0.38,
+    keyPosition: [-2.3, 4.2, 3.0],
+    fillPosition: [2.6, 2.4, 3.2],
+    rimPosition: [1.7, 3.0, -3.1],
   },
   soviet: {
-    keyColor: 0xffe7c4,
-    keyIntensity: 1.7,
-    fillColor: 0xd8b48c,
-    fillIntensity: 0.42,
+    keyColor: 0xffe8c6,
+    keyIntensity: 1.55,
+    fillColor: 0xe0be96,
+    fillIntensity: 0.44,
     rimColor: 0xffb15c,
-    rimIntensity: 0.85,
+    rimIntensity: 0.58,
     hemiSky: 0xc2b39c,
     hemiGround: 0x2a1c11,
-    hemiIntensity: 0.29,
-    keyPosition: [2.0, 4.0, 3.0],
-    fillPosition: [-3.0, 2.2, 1.5],
-    rimPosition: [-1.4, 2.6, -3.0],
-    warmLamp: { position: [0.72, 0.44, -0.6], color: 0xffb062, intensity: 0.52, distance: 2.2 },
+    hemiIntensity: 0.32,
+    keyPosition: [2.2, 4.1, 3.0],
+    fillPosition: [-2.8, 2.4, 3.0],
+    rimPosition: [-1.5, 2.7, -3.0],
+    warmLamp: { position: [0.72, 0.46, -0.6], color: 0xffb062, intensity: 0.4, distance: 2.1 },
   },
 };
 
@@ -90,16 +90,16 @@ export function createLighting(style: LightingStyle): LightingRig {
   key.position.set(...palette.keyPosition);
   key.target.position.copy(target);
   key.castShadow = true;
-  key.shadow.mapSize.set(1024, 1024);
-  key.shadow.camera.near = 0.6;
-  key.shadow.camera.far = 12;
-  key.shadow.camera.left = -2.5;
-  key.shadow.camera.right = 2.5;
-  key.shadow.camera.top = 2.5;
-  key.shadow.camera.bottom = -2.5;
-  key.shadow.bias = -0.0005;
-  key.shadow.normalBias = 0.025;
-  key.shadow.radius = 2.5;
+  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.camera.near = 0.8;
+  key.shadow.camera.far = 9;
+  key.shadow.camera.left = -1.45;
+  key.shadow.camera.right = 1.45;
+  key.shadow.camera.top = 1.45;
+  key.shadow.camera.bottom = -1.45;
+  key.shadow.bias = -0.0003;
+  key.shadow.normalBias = 0.015;
+  key.shadow.radius = 3;
   group.add(key, key.target);
 
   const fill = new DirectionalLight(palette.fillColor, palette.fillIntensity);

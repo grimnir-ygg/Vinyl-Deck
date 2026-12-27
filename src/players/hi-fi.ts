@@ -1,8 +1,10 @@
-import { BoxGeometry, CylinderGeometry, Group, Mesh, MeshStandardMaterial } from 'three';
+import { BoxGeometry, CylinderGeometry, Group, Mesh } from 'three';
 
+import { applyBoxUVs, createRoundedBox, latheProfile, mergeStatic } from '../scene/geometry';
 import { createLighting } from '../scene/lighting';
 import type { MaterialSet } from '../scene/materials';
-import { TonearmAnimator, createTonearm, stylusRestPosition } from '../scene/tonearm';
+import { createContactShadow, createFoot, createLedBezel } from '../scene/parts';
+import { TonearmAnimator, createTonearm } from '../scene/tonearm';
 import { createVinyl } from '../scene/vinyl';
 import type { PlayerCommand } from '../types/player';
 import { volumeToKnobAngle } from '../utils/math';
@@ -30,13 +32,16 @@ import {
   TONEARM_PIVOT_Y,
   createBaseRefs,
   createCanvasPanel,
+  createDisplayConsole,
   createFlatLabelMesh,
   createHitVolume,
   createKeyButton,
   createKnob,
+  createKnobScale,
   createLed,
   createProgressBar,
   createTextTexture,
+  createTonearmRest,
   drawLcdScreen,
   freezeStatic,
   makePlayerBuild,
@@ -44,6 +49,7 @@ import {
   setLed,
   setProgressBar,
   type ControlId,
+  type LedHandle,
   type PlayerBuild,
   type SceneView,
 } from './base';
@@ -65,6 +71,11 @@ const KEY_DEFS: Array<{ id: PlayerCommand; label: string }> = [
   { id: 'mute', label: 'MUTE' },
 ];
 
+/** Inset deck plate leaves a thin rim of walnut around the brushed top. */
+const DECK_WIDTH = PLINTH_WIDTH - 0.035;
+const DECK_DEPTH = PLINTH_DEPTH - 0.02;
+const KNOB_RADIUS = 0.09;
+
 export function buildHiFiPlayer(materials: MaterialSet): PlayerBuild {
   const root = new Group();
   root.name = 'player-hifi';
@@ -73,62 +84,240 @@ export function buildHiFiPlayer(materials: MaterialSet): PlayerBuild {
   const lighting = createLighting('hifi');
   root.add(lighting.group);
 
-  // --- Plinth: walnut body, brushed aluminium deck, rubber feet ------------
-  const plinth = new Group();
-  const body = new Mesh(
-    new BoxGeometry(PLINTH_WIDTH, PLINTH_HEIGHT, PLINTH_DEPTH),
-    materials.walnut,
-  );
+  const contactShadow = createContactShadow(2.9, 2.72, 0.62);
+  contactShadow.position.set(0, 0.0015, 0.05);
+  root.add(contactShadow);
+
+  // Static hardware is collected here and collapsed into one mesh per
+  // material before the frame loop starts.
+  const staticGroup = new Group();
+  staticGroup.name = 'hifi-static';
+
+  // --- Walnut case with rounded bevels --------------------------------------
+  const bodyGeometry = createRoundedBox(PLINTH_WIDTH, PLINTH_HEIGHT, PLINTH_DEPTH, 0.03, 4);
+  applyBoxUVs(bodyGeometry, 1.1, 0.55);
+  const body = new Mesh(bodyGeometry, materials.walnut);
   body.position.set(0, PLINTH_CENTER_Y, 0.05);
   body.castShadow = true;
   body.receiveShadow = true;
-  plinth.add(body);
+  staticGroup.add(body);
 
-  const deckPlate = new Mesh(
-    new BoxGeometry(PLINTH_WIDTH - 0.035, DECK_PLATE_HEIGHT, PLINTH_DEPTH - 0.035),
-    materials.brushedAluminum,
-  );
+  // Dark shadow gap that makes the aluminium plate read as recessed.
+  const gapGeometry = createRoundedBox(PLINTH_WIDTH - 0.024, 0.006, 1.79, 0.005, 2);
+  applyBoxUVs(gapGeometry, 0.3);
+  const gap = new Mesh(gapGeometry, materials.blackPlastic);
+  gap.position.set(0, PLINTH_TOP + 0.001, 0.05);
+  gap.receiveShadow = true;
+  staticGroup.add(gap);
+
+  const deckGeometry = createRoundedBox(DECK_WIDTH, DECK_PLATE_HEIGHT, DECK_DEPTH, 0.006, 3);
+  applyBoxUVs(deckGeometry, 0.42);
+  const deckPlate = new Mesh(deckGeometry, materials.brushedAluminum);
   deckPlate.position.set(0, PLINTH_TOP + DECK_PLATE_HEIGHT / 2, 0.05);
   deckPlate.castShadow = true;
   deckPlate.receiveShadow = true;
-  plinth.add(deckPlate);
+  staticGroup.add(deckPlate);
 
+  // Polished chrome beading inlaid along the plate edges.
+  const frontTrim = new Mesh(new BoxGeometry(1.8, 0.002, 0.008), materials.chrome);
+  frontTrim.position.set(0, DECK_TOP + 0.001, 0.9365);
+  frontTrim.receiveShadow = true;
+  staticGroup.add(frontTrim);
+  for (const x of [-0.976, 0.976]) {
+    const sideTrim = new Mesh(new BoxGeometry(0.008, 0.002, 1.72), materials.chrome);
+    sideTrim.position.set(x, DECK_TOP + 0.001, 0.05);
+    sideTrim.receiveShadow = true;
+    staticGroup.add(sideTrim);
+  }
+
+  // --- Isolation feet: rubber body, aluminium cap ----------------------------
   for (const x of [-0.82, 0.82]) {
     for (const z of [-0.62, 0.72]) {
-      const foot = new Mesh(new CylinderGeometry(0.085, 0.075, 0.032, 24), materials.rubber);
-      foot.position.set(x, 0.016, z);
-      foot.castShadow = true;
-      plinth.add(foot);
-
-      const footCap = new Mesh(new CylinderGeometry(0.05, 0.05, 0.008, 20), materials.darkAluminum);
-      footCap.position.set(x, 0.034, z);
-      plinth.add(footCap);
+      staticGroup.add(
+        createFoot({
+          x,
+          z,
+          radius: 0.088,
+          height: 0.032,
+          rubber: materials.rubber,
+          cap: materials.brushedAluminum,
+        }),
+      );
     }
   }
 
+  // --- Inlaid badge plate with brass rules on the front face -----------------
+  const badgeBackingGeometry = createRoundedBox(0.64, 0.092, 0.01, 0.004, 2);
+  applyBoxUVs(badgeBackingGeometry, 0.3);
+  const badgeBacking = new Mesh(badgeBackingGeometry, materials.darkAluminum);
+  badgeBacking.position.set(0, 0.108, 0.951);
+  badgeBacking.castShadow = true;
+  badgeBacking.receiveShadow = true;
+  staticGroup.add(badgeBacking);
   const badgeTexture = createTextTexture('VINYL DECK · HI-FI', {
-    width: 512,
-    height: 64,
-    color: '#ddd5c6',
-    fontPx: 30,
-    weight: 600,
+    width: 1024,
+    height: 128,
+    color: '#f3e4c2',
+    fontPx: 62,
+    weight: 700,
+    maxWidth: 900,
   });
-  // Badge is a plane standing on the front face of the plinth (+Z normal).
-  const badgeSource = createFlatLabelMesh(badgeTexture, 0.56, 0.07);
-  const badge = new Mesh(badgeSource.geometry, badgeSource.material);
-  badge.position.set(0, 0.105, 0.9508);
-  plinth.add(badge);
+  const badge = createFlatLabelMesh(badgeTexture, 0.56, 0.07);
+  badge.rotation.x = 0;
+  badge.position.set(0, 0.108, 0.9568);
+  staticGroup.add(badge);
+  for (const y of [0.0685, 0.1475]) {
+    const rule = new Mesh(new BoxGeometry(0.56, 0.0024, 0.003), materials.brass);
+    rule.position.set(0, y, 0.9565);
+    rule.receiveShadow = true;
+    staticGroup.add(rule);
+  }
 
-  // Recessed ring under the volume knob.
-  const knobRing = new Mesh(new CylinderGeometry(0.13, 0.135, 0.006, 40), materials.darkAluminum);
-  knobRing.position.set(KNOB_POS.x, DECK_TOP + 0.002, KNOB_POS.z);
-  knobRing.receiveShadow = true;
-  plinth.add(knobRing);
+  // --- Amber LCD console under cover glass ------------------------------------
+  const lcd = createCanvasPanel(1024, 256, 0.43, 0.1075, [1.15, 1.02, 0.78]);
+  const display = createDisplayConsole({
+    screen: lcd.mesh,
+    screenWidth: 0.43,
+    screenHeight: 0.1075,
+    housingMaterial: materials.darkAluminum,
+    frameMaterial: materials.brushedAluminum,
+    screwMaterial: materials.chrome,
+    glassMaterial: materials.screenGlass,
+    width: 0.5,
+    depth: 0.25,
+    height: 0.054,
+  });
+  display.position.set(DISPLAY_POS.x, DISPLAY_POS.y, DISPLAY_POS.z);
+  display.rotation.x = DISPLAY_TILT;
+  staticGroup.add(display);
 
-  root.add(plinth);
-  freezeStatic(plinth);
+  // --- Machined key beds and knob scale ---------------------------------------
+  for (const def of KEY_DEFS) {
+    const bedGeometry = createRoundedBox(0.168, 0.008, 0.126, 0.006, 2);
+    applyBoxUVs(bedGeometry, 0.3);
+    const bed = new Mesh(bedGeometry, materials.darkAluminum);
+    bed.position.set(KEY_ROW_X[def.id], DECK_TOP + 0.004, KEY_ROW_Z);
+    bed.castShadow = true;
+    bed.receiveShadow = true;
+    staticGroup.add(bed);
+  }
 
-  // --- Record & platter ----------------------------------------------------
+  for (const position of [RPM_33_POS, RPM_45_POS]) {
+    const seat = new Mesh(
+      latheProfile(
+        [
+          [0, 0],
+          [0.06, 0],
+          [0.064, 0.002],
+          [0.062, 0.005],
+          [0.055, 0.006],
+          [0, 0.006],
+        ],
+        40,
+      ),
+      materials.darkAluminum,
+    );
+    seat.position.set(position.x, DECK_TOP, position.z);
+    seat.receiveShadow = true;
+    staticGroup.add(seat);
+  }
+
+  staticGroup.add(
+    createKnobScale({
+      x: KNOB_POS.x,
+      z: KNOB_POS.z,
+      radius: KNOB_RADIUS,
+      ringMaterial: materials.darkAluminum,
+      tickMaterial: materials.chrome,
+    }),
+  );
+
+  // --- Tonearm rest, seated at the real parking height ------------------------
+  staticGroup.add(
+    createTonearmRest({
+      material: materials.darkAluminum,
+      padMaterial: materials.rubber,
+      accentMaterial: materials.copper,
+    }),
+  );
+
+  // --- LED bezels (the lenses themselves animate with playback) --------------
+  const createStatusLed = (
+    color: number,
+    radius: number,
+    height: number,
+    x: number,
+    z: number,
+    bezelHeight = 0.006,
+  ): LedHandle => {
+    const led = createLed(color, radius, height);
+    led.mesh.position.set(x, DECK_TOP + height / 2, z);
+    const bezel = createLedBezel(materials.chrome, radius, bezelHeight);
+    bezel.position.set(x, DECK_TOP, z);
+    staticGroup.add(bezel);
+    return led;
+  };
+  const playLed = createStatusLed(0xffb347, 0.018, 0.014, KEY_ROW_X['play-pause'], 0.775);
+  const muteLed = createStatusLed(0xff5a36, 0.018, 0.014, KEY_ROW_X.mute, 0.775);
+  const rpm33Led = createStatusLed(0xffb347, 0.018, 0.014, RPM_33_POS.x, 0.775);
+  const rpm45Led = createStatusLed(0xffb347, 0.018, 0.014, RPM_45_POS.x, 0.775);
+  const pilotLamp = createStatusLed(0xff9d3a, 0.024, 0.03, 0.865, -0.78, 0.012);
+
+  // --- Partially open smoked dust cover with aluminium rails and hinges ------
+  const lid = new Group();
+  lid.name = 'dust-cover';
+  lid.position.set(0, PLINTH_TOP + 0.014, -0.87);
+  lid.rotation.x = -1.12;
+
+  const glass = new Mesh(new BoxGeometry(2.02, 0.014, 1.8), materials.glass);
+  glass.position.set(0, 0.006, 0.91);
+  lid.add(glass);
+
+  const railSpecs: Array<{ size: [number, number, number]; position: [number, number, number] }> = [
+    { size: [2.06, 0.03, 0.04], position: [0, 0.004, 1.81] },
+    { size: [2.06, 0.026, 0.036], position: [0, 0.004, 0.01] },
+    { size: [0.04, 0.03, 1.8], position: [-1.015, 0.004, 0.91] },
+    { size: [0.04, 0.03, 1.8], position: [1.015, 0.004, 0.91] },
+  ];
+  for (const spec of railSpecs) {
+    const geometry = createRoundedBox(...spec.size, 0.008, 2);
+    applyBoxUVs(geometry, 0.4);
+    const rail = new Mesh(geometry, materials.darkAluminum);
+    rail.position.set(...spec.position);
+    rail.castShadow = true;
+    rail.receiveShadow = true;
+    lid.add(rail);
+  }
+  const lidBeading = new Mesh(new BoxGeometry(1.92, 0.008, 0.006), materials.chrome);
+  lidBeading.position.set(0, 0.004, 1.832);
+  lid.add(lidBeading);
+
+  for (const x of [-0.68, 0.68]) {
+    const hinge = new Mesh(new CylinderGeometry(0.032, 0.032, 0.14, 24), materials.darkAluminum);
+    hinge.rotation.z = Math.PI / 2;
+    hinge.position.set(x, 0, 0);
+    hinge.castShadow = true;
+    lid.add(hinge);
+
+    const pin = new Mesh(new CylinderGeometry(0.011, 0.011, 0.17, 16), materials.chrome);
+    pin.rotation.z = Math.PI / 2;
+    pin.position.set(x, 0, 0);
+    lid.add(pin);
+
+    const plateGeometry = createRoundedBox(0.17, 0.006, 0.07, 0.003, 2);
+    applyBoxUVs(plateGeometry, 0.3);
+    const plate = new Mesh(plateGeometry, materials.darkAluminum);
+    plate.position.set(x, -0.004, 0.045);
+    plate.castShadow = true;
+    lid.add(plate);
+  }
+  staticGroup.add(lid);
+
+  mergeStatic(staticGroup);
+  freezeStatic(staticGroup);
+  root.add(staticGroup);
+
+  // --- Record & platter --------------------------------------------------------
   const vinyl = createVinyl({
     materials,
     platterRadius: PLATTER_RADIUS,
@@ -139,20 +328,14 @@ export function buildHiFiPlayer(materials: MaterialSet): PlayerBuild {
   });
   root.add(vinyl.root);
 
-  // --- Tonearm -------------------------------------------------------------
-  const copperAccent = new MeshStandardMaterial({
-    color: 0xb87333,
-    metalness: 0.9,
-    roughness: 0.3,
-    envMapIntensity: 1,
-  });
+  // --- S-shaped tonearm with copper accents ------------------------------------
   const armRig = createTonearm({
     style: 's',
     tubeMaterial: materials.brushedAluminum.clone(),
     metalMaterial: materials.chrome.clone(),
     headshellMaterial: materials.darkAluminum.clone(),
     cartridgeMaterial: materials.blackPlastic.clone(),
-    accentMaterial: copperAccent,
+    accentMaterial: materials.copper.clone(),
     needleMaterial: materials.chrome.clone(),
     baseMaterial: materials.darkAluminum.clone(),
     baseY: DECK_TOP,
@@ -161,29 +344,7 @@ export function buildHiFiPlayer(materials: MaterialSet): PlayerBuild {
   root.add(armRig.group);
   const tonearm = new TonearmAnimator(armRig);
 
-  const restPoint = stylusRestPosition();
-  const restPost = new Mesh(new CylinderGeometry(0.02, 0.026, 0.085, 16), materials.darkAluminum);
-  restPost.position.set(restPoint.x, DECK_TOP + 0.0425, restPoint.z);
-  restPost.castShadow = true;
-  root.add(restPost);
-  const restCradle = new Mesh(new BoxGeometry(0.075, 0.012, 0.05), materials.darkAluminum);
-  restCradle.position.set(restPoint.x, DECK_TOP + 0.088, restPoint.z);
-  restCradle.castShadow = true;
-  root.add(restCradle);
-
-  // --- Amber LCD -----------------------------------------------------------
-  const display = new Group();
-  display.position.set(DISPLAY_POS.x, DISPLAY_POS.y, DISPLAY_POS.z);
-  display.rotation.x = DISPLAY_TILT;
-  const displayHousing = new Mesh(new BoxGeometry(0.52, 0.06, 0.24), materials.darkAluminum);
-  displayHousing.castShadow = true;
-  displayHousing.receiveShadow = true;
-  const lcd = createCanvasPanel(512, 128, 0.48, 0.12, [1.12, 1.05, 0.92]);
-  lcd.mesh.position.y = 0.0315;
-  display.add(displayHousing, lcd.mesh);
-  root.add(display);
-
-  // --- Progress bar --------------------------------------------------------
+  // --- Progress bar --------------------------------------------------------------
   const progressBar = createProgressBar({
     z: PROGRESS_Z,
     depth: 0.05,
@@ -196,7 +357,7 @@ export function buildHiFiPlayer(materials: MaterialSet): PlayerBuild {
   progressHit.position.set(PROGRESS_CENTER_X, DECK_TOP + 0.05, PROGRESS_Z);
   root.add(progressHit);
 
-  // --- Keys, speed buttons, knob --------------------------------------------
+  // --- Keys, speed buttons, knob -------------------------------------------------
   const pressRegistry = new PressRegistry();
   const refs = createBaseRefs(vinyl, progressBar);
   for (const mesh of armRig.interactive) {
@@ -239,6 +400,7 @@ export function buildHiFiPlayer(materials: MaterialSet): PlayerBuild {
       round: true,
       radius: 0.044,
       baseMaterial: materials.darkAluminum,
+      ringMaterial: materials.chrome,
       capColor: '#22262a',
       textColor: '#e9e2d3',
       fontPx: 50,
@@ -252,7 +414,7 @@ export function buildHiFiPlayer(materials: MaterialSet): PlayerBuild {
   const knob = createKnob({
     x: KNOB_POS.x,
     z: KNOB_POS.z,
-    radius: 0.095,
+    radius: KNOB_RADIUS,
     height: 0.062,
     material: materials.brushedAluminum,
     indicatorColor: 0xffa63d,
@@ -260,56 +422,13 @@ export function buildHiFiPlayer(materials: MaterialSet): PlayerBuild {
   root.add(knob.group);
   registerControl(refs, 'volume', knob.hit);
 
-  // --- Status LEDs and pilot lamp ------------------------------------------
-  const playLed = createLed(0xffb347, 0.018, 0.014);
-  playLed.mesh.position.set(KEY_ROW_X['play-pause'], DECK_TOP + 0.007, 0.775);
-  const muteLed = createLed(0xff5a36, 0.018, 0.014);
-  muteLed.mesh.position.set(KEY_ROW_X.mute, DECK_TOP + 0.007, 0.775);
-  const rpm33Led = createLed(0xffb347, 0.018, 0.014);
-  rpm33Led.mesh.position.set(RPM_33_POS.x, DECK_TOP + 0.007, 0.775);
-  const rpm45Led = createLed(0xffb347, 0.018, 0.014);
-  rpm45Led.mesh.position.set(RPM_45_POS.x, DECK_TOP + 0.007, 0.775);
-  const pilotLamp = createLed(0xff9d3a, 0.024, 0.03);
-  pilotLamp.mesh.position.set(0.865, DECK_TOP + 0.019, -0.78);
-  const pilotBezel = new Mesh(new CylinderGeometry(0.034, 0.038, 0.012, 24), materials.chrome);
-  pilotBezel.position.set(0.865, DECK_TOP + 0.006, -0.78);
-  pilotBezel.castShadow = true;
-
+  // --- Status LEDs and pilot lamp --------------------------------------------------
   const leds = [playLed, muteLed, rpm33Led, rpm45Led, pilotLamp];
   for (const led of leds) {
     root.add(led.mesh);
     refs.bloom.push(led.mesh);
   }
-  root.add(pilotBezel);
   setLed(pilotLamp.material, true, 3.0);
-
-  // --- Partially open glass lid --------------------------------------------
-  const lid = new Group();
-  lid.position.set(0, PLINTH_TOP + 0.014, -0.87);
-  lid.rotation.x = -0.56;
-  const glass = new Mesh(new BoxGeometry(2.04, 0.016, 1.82), materials.glass);
-  glass.position.set(0, 0.006, 0.91);
-  const railMaterial = materials.darkAluminum;
-  const frontRail = new Mesh(new BoxGeometry(2.06, 0.026, 0.032), railMaterial);
-  frontRail.position.set(0, 0.002, 1.82);
-  const leftRail = new Mesh(new BoxGeometry(0.032, 0.026, 1.82), railMaterial);
-  leftRail.position.set(-1.015, 0.002, 0.91);
-  const rightRail = new Mesh(new BoxGeometry(0.032, 0.026, 1.82), railMaterial);
-  rightRail.position.set(1.015, 0.002, 0.91);
-  frontRail.castShadow = true;
-  leftRail.castShadow = true;
-  rightRail.castShadow = true;
-  lid.add(glass, frontRail, leftRail, rightRail);
-  for (const x of [-0.68, 0.68]) {
-    const hinge = new Mesh(new CylinderGeometry(0.03, 0.03, 0.12, 16), materials.darkAluminum);
-    hinge.rotation.z = Math.PI / 2;
-    hinge.position.set(x, 0, 0);
-    hinge.castShadow = true;
-    lid.add(hinge);
-  }
-  root.add(lid);
-
-  // --- Furniture that must not be picked as a control ------------------------
 
   const motor = new PlatterMotor(7, 4.5);
   let lastLcdKey = '';
@@ -351,6 +470,8 @@ export function buildHiFiPlayer(materials: MaterialSet): PlayerBuild {
     ].join('|');
     if (lcdKey !== lastLcdKey) {
       lastLcdKey = lcdKey;
+      // The canvas is 1024×256; draw in the authored 512×128 coordinate space.
+      lcd.ctx.setTransform(2, 0, 0, 2, 0, 0);
       drawLcdScreen(lcd.ctx, 512, 128, view, LCD_PALETTE, 'VINYL DECK · HI-FI');
       lcd.texture.needsUpdate = true;
     }

@@ -1,8 +1,10 @@
-import { BoxGeometry, CylinderGeometry, Group, Mesh, MeshStandardMaterial } from 'three';
+import { BoxGeometry, Group, Mesh, MeshStandardMaterial } from 'three';
 
+import { applyBoxUVs, createRoundedBox, latheProfile, mergeStatic } from '../scene/geometry';
 import { createLighting } from '../scene/lighting';
 import type { MaterialSet } from '../scene/materials';
-import { TonearmAnimator, createTonearm, stylusRestPosition } from '../scene/tonearm';
+import { createContactShadow, createFoot, createLedBezel } from '../scene/parts';
+import { TonearmAnimator, createTonearm } from '../scene/tonearm';
 import { createVinyl } from '../scene/vinyl';
 import type { PlayerCommand } from '../types/player';
 import {
@@ -38,13 +40,16 @@ import {
   UI_FONT,
   createBaseRefs,
   createCanvasPanel,
+  createDisplayConsole,
   createFlatLabelMesh,
   createHitVolume,
   createKeyButton,
   createKnob,
+  createKnobScale,
   createLed,
   createProgressBar,
   createTextTexture,
+  createTonearmRest,
   freezeStatic,
   makePlayerBuild,
   registerControl,
@@ -63,12 +68,22 @@ const KEY_DEFS: Array<{ id: PlayerCommand; label: string }> = [
   { id: 'mute', label: 'ТИШЕ' },
 ];
 
+const SERIF_FONT = "Georgia, 'Times New Roman', serif";
+
+/** VU face is authored in a 512×256 dial space and rasterised at 2× density. */
 const VU_WIDTH = 512;
 const VU_HEIGHT = 256;
+const VU_SCALE = 2;
 const VU_CX = VU_WIDTH / 2;
 const VU_CY = 204;
 const VU_RADIUS = 152;
 const DB_FLOOR = DEFAULT_NEEDLE_RANGE.floorDb;
+const VU_PLANE_WIDTH = 0.44;
+const VU_PLANE_HEIGHT = 0.22;
+
+const DECK_WIDTH = PLINTH_WIDTH - 0.04;
+const DECK_DEPTH = PLINTH_DEPTH - 0.04;
+const KNOB_RADIUS = 0.102;
 
 const VU_TICKS: Array<{ db: number; label?: string; major: boolean }> = [
   { db: -40, major: true },
@@ -98,31 +113,94 @@ function vuPoint(angle: number, radius: number): { x: number; y: number } {
   };
 }
 
+// Deterministic paper stock for the dial: a tileable speckle of warm fibres
+// and age spots laid over the backlit cream gradient.
+let paperTile: HTMLCanvasElement | null = null;
+function getPaperTile(): HTMLCanvasElement | null {
+  if (paperTile) {
+    return paperTile;
+  }
+  const tile = document.createElement('canvas');
+  tile.width = 192;
+  tile.height = 96;
+  const brush = tile.getContext('2d');
+  if (!brush) {
+    return null;
+  }
+  let seed = 0x51f15e;
+  const next = (): number => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  for (let index = 0; index < 1500; index += 1) {
+    const x = next() * tile.width;
+    const y = next() * tile.height;
+    const length = 0.6 + next() * 2.4;
+    const dark = next() > 0.42;
+    const alpha = 0.025 + next() * 0.06;
+    brush.fillStyle = dark ? `rgba(74, 50, 24, ${alpha})` : `rgba(255, 248, 226, ${alpha})`;
+    brush.fillRect(x, y, length, 0.7);
+  }
+  for (let index = 0; index < 26; index += 1) {
+    const x = next() * tile.width;
+    const y = next() * tile.height;
+    const r = 0.6 + next() * 1.6;
+    brush.fillStyle = `rgba(112, 74, 32, ${0.035 + next() * 0.04})`;
+    brush.beginPath();
+    brush.arc(x, y, r, 0, Math.PI * 2);
+    brush.fill();
+  }
+  paperTile = tile;
+  return tile;
+}
+
 function drawVuFace(ctx: CanvasRenderingContext2D, needleAngle: number): void {
   const w = VU_WIDTH;
   const h = VU_HEIGHT;
+  ctx.setTransform(VU_SCALE, 0, 0, VU_SCALE, 0, 0);
 
   // Warm backlit dial glass: cream centre, amber falloff at the edges.
   const glow = ctx.createRadialGradient(w * 0.5, h * 0.36, 18, w * 0.5, h * 0.5, w * 0.62);
-  glow.addColorStop(0, '#efdfbd');
-  glow.addColorStop(0.55, '#e0cba0');
-  glow.addColorStop(0.86, '#b8955f');
+  glow.addColorStop(0, '#f0e1c0');
+  glow.addColorStop(0.55, '#e2cda2');
+  glow.addColorStop(0.86, '#b9965f');
   glow.addColorStop(1, '#74572f');
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, w, h);
 
+  // Paper grain and faint age mottling under the printed scale.
+  const tile = getPaperTile();
+  if (tile && typeof ctx.createPattern === 'function') {
+    const pattern = ctx.createPattern(tile, 'repeat');
+    if (pattern) {
+      ctx.fillStyle = pattern;
+      ctx.fillRect(0, 0, w, h);
+    }
+  }
+
   // Dial lettering.
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#241a0f';
-  ctx.font = `700 34px Georgia, 'Times New Roman', serif`;
+  ctx.font = `700 34px ${SERIF_FONT}`;
   ctx.textAlign = 'center';
-  ctx.fillText('ВЕРСТА', VU_CX, 32);
+  ctx.fillText('ВЕРСТА', VU_CX, 34);
+  ctx.font = `600 11px ${UI_FONT}`;
+  ctx.fillStyle = '#4b371d';
+  ctx.fillText('И Н Д И К А Т О Р   У Р О В Н Я', VU_CX, 57);
   ctx.font = `700 17px ${UI_FONT}`;
   ctx.fillStyle = '#46341c';
   ctx.textAlign = 'left';
   ctx.fillText('VU', 30, 32);
   ctx.textAlign = 'right';
   ctx.fillText('СТЕРЕО', w - 30, 32);
+
+  // Hairline rule between header and scale.
+  ctx.strokeStyle = 'rgba(46, 32, 16, 0.5)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(26, 68);
+  ctx.lineTo(w - 26, 68);
+  ctx.stroke();
 
   // Scale arc and red overload zone.
   const aMin = DEFAULT_NEEDLE_RANGE.minAngle;
@@ -141,6 +219,22 @@ function drawVuFace(ctx: CanvasRenderingContext2D, needleAngle: number): void {
   ctx.lineWidth = 15;
   ctx.stroke();
 
+  // Fine secondary tick comb between the labelled marks.
+  ctx.strokeStyle = 'rgba(46, 32, 16, 0.55)';
+  ctx.lineWidth = 1.6;
+  for (let db = -38; db <= 0; db += 1) {
+    if (VU_TICKS.some((tick) => Math.abs(tick.db - db) < 0.5)) {
+      continue;
+    }
+    const angle = vuAngleForDb(db);
+    const inner = vuPoint(angle, VU_RADIUS - 10);
+    const outer = vuPoint(angle, VU_RADIUS);
+    ctx.beginPath();
+    ctx.moveTo(inner.x, inner.y);
+    ctx.lineTo(outer.x, outer.y);
+    ctx.stroke();
+  }
+
   // Ticks and figure labels. Only the -20, -10 and 0 marks carry numbers:
   // the dB scale compresses toward full deflection, so more labels would
   // collide at the size the meter is shown on screen.
@@ -158,12 +252,20 @@ function drawVuFace(ctx: CanvasRenderingContext2D, needleAngle: number): void {
 
     if (tick.label === '-20' || tick.label === '-10' || tick.label === '0') {
       const labelPoint = vuPoint(angle, VU_RADIUS - 66);
-      ctx.font = `700 ${tick.label === '0' ? 52 : 44}px ${UI_FONT}`;
+      ctx.font = `700 ${tick.label === '0' ? 52 : 44}px ${SERIF_FONT}`;
       ctx.fillStyle = overload ? '#841d10' : '#241a0f';
       ctx.textAlign = 'center';
       ctx.fillText(tick.label, labelPoint.x, labelPoint.y + 4);
     }
   }
+
+  // Scale captions set into the lower arc.
+  ctx.font = `700 12px ${UI_FONT}`;
+  ctx.fillStyle = '#7a2415';
+  ctx.textAlign = 'center';
+  ctx.fillText('+3', VU_CX + 106, 150);
+  ctx.fillStyle = 'rgba(56, 40, 20, 0.7)';
+  ctx.fillText('dB', VU_CX, 174);
 
   // Fine print along the bottom edge of the dial.
   ctx.font = `700 15px ${UI_FONT}`;
@@ -221,7 +323,7 @@ function drawVuFace(ctx: CanvasRenderingContext2D, needleAngle: number): void {
   // Inset bezel shadow and frame.
   const vignette = ctx.createRadialGradient(w / 2, h / 2, h * 0.42, w / 2, h / 2, w * 0.62);
   vignette.addColorStop(0, 'rgba(20, 12, 4, 0)');
-  vignette.addColorStop(1, 'rgba(20, 12, 4, 0.46)');
+  vignette.addColorStop(1, 'rgba(20, 12, 4, 0.34)');
   ctx.fillStyle = vignette;
   ctx.fillRect(0, 0, w, h);
   ctx.strokeStyle = '#1d1812';
@@ -240,66 +342,203 @@ export function buildSovietPlayer(materials: MaterialSet): PlayerBuild {
   const lighting = createLighting('soviet');
   root.add(lighting.group);
 
-  // --- Veneered case with a grey plastic top deck --------------------------
-  const plinth = new Group();
-  const body = new Mesh(
-    new BoxGeometry(PLINTH_WIDTH, PLINTH_HEIGHT, PLINTH_DEPTH),
-    materials.lightWood,
-  );
+  const contactShadow = createContactShadow(2.92, 2.74, 0.64);
+  contactShadow.position.set(0, 0.0015, 0.05);
+  root.add(contactShadow);
+
+  // Player-owned accent materials: warm dark trim and a lacquered red arm ring.
+  const darkTrim = materials.blackPlastic.clone();
+  darkTrim.color.setHex(0x181410);
+  darkTrim.roughness = 0.84;
+  darkTrim.name = 'soviet-trim';
+  const tonearmAccent = new MeshStandardMaterial({
+    name: 'soviet-red',
+    color: 0xa5321d,
+    roughness: 0.4,
+    metalness: 0.35,
+    emissive: 0x2b0a05,
+    emissiveIntensity: 0.4,
+  });
+
+  // Static hardware is collapsed to one mesh per material before the first frame.
+  const staticGroup = new Group();
+  staticGroup.name = 'soviet-static';
+
+  // --- Veneered oak case with rounded bevels ----------------------------------
+  const bodyGeometry = createRoundedBox(PLINTH_WIDTH, PLINTH_HEIGHT, PLINTH_DEPTH, 0.028, 4);
+  applyBoxUVs(bodyGeometry, 1.1, 0.55);
+  const body = new Mesh(bodyGeometry, materials.oak);
   body.position.set(0, PLINTH_CENTER_Y, 0.05);
   body.castShadow = true;
   body.receiveShadow = true;
-  plinth.add(body);
+  staticGroup.add(body);
 
-  const deckPlate = new Mesh(
-    new BoxGeometry(PLINTH_WIDTH - 0.035, DECK_PLATE_HEIGHT, PLINTH_DEPTH - 0.035),
-    materials.greyPlastic,
-  );
+  // Dark shadow gap below the deck plate.
+  const gapGeometry = createRoundedBox(PLINTH_WIDTH - 0.024, 0.006, PLINTH_DEPTH - 0.02, 0.005, 2);
+  applyBoxUVs(gapGeometry, 0.3);
+  const gap = new Mesh(gapGeometry, darkTrim);
+  gap.position.set(0, PLINTH_TOP + 0.001, 0.05);
+  gap.receiveShadow = true;
+  staticGroup.add(gap);
+
+  // --- Grey hammertone steel top deck -----------------------------------------
+  const deckGeometry = createRoundedBox(DECK_WIDTH, DECK_PLATE_HEIGHT, DECK_DEPTH, 0.006, 3);
+  applyBoxUVs(deckGeometry, 0.5);
+  const deckPlate = new Mesh(deckGeometry, materials.hammertone);
   deckPlate.position.set(0, PLINTH_TOP + DECK_PLATE_HEIGHT / 2, 0.05);
   deckPlate.castShadow = true;
   deckPlate.receiveShadow = true;
-  plinth.add(deckPlate);
+  staticGroup.add(deckPlate);
 
-  // Thin aluminium trim across the front lip of the top deck.
-  const deckTrim = new Mesh(
-    new BoxGeometry(PLINTH_WIDTH - 0.12, 0.008, 0.022),
-    materials.brushedAluminum,
-  );
-  deckTrim.position.set(0, DECK_TOP + 0.003, 0.918);
-  plinth.add(deckTrim);
+  // Brushed aluminium trim: front lip and slim side bindings.
+  const trimGeometry = createRoundedBox(PLINTH_WIDTH - 0.13, 0.008, 0.02, 0.003, 2);
+  applyBoxUVs(trimGeometry, 0.4);
+  const deckTrim = new Mesh(trimGeometry, materials.brushedAluminum);
+  deckTrim.position.set(0, DECK_TOP + 0.002, 0.912);
+  deckTrim.castShadow = true;
+  deckTrim.receiveShadow = true;
+  staticGroup.add(deckTrim);
+  for (const side of [-1, 1]) {
+    const sideTrimGeometry = createRoundedBox(0.01, 0.004, DECK_DEPTH - 0.09, 0.002, 2);
+    applyBoxUVs(sideTrimGeometry, 0.4);
+    const sideTrim = new Mesh(sideTrimGeometry, materials.brushedAluminum);
+    sideTrim.position.set(side * (DECK_WIDTH / 2 - 0.012), DECK_TOP + 0.001, 0.05);
+    sideTrim.receiveShadow = true;
+    staticGroup.add(sideTrim);
+  }
 
+  // --- Rubber feet with turned aluminium caps ----------------------------------
   for (const x of [-0.82, 0.82]) {
     for (const z of [-0.62, 0.72]) {
-      const foot = new Mesh(new CylinderGeometry(0.085, 0.078, 0.034, 20), materials.rubber);
-      foot.position.set(x, 0.017, z);
-      foot.castShadow = true;
-      plinth.add(foot);
+      staticGroup.add(
+        createFoot({
+          x,
+          z,
+          radius: 0.085,
+          height: 0.034,
+          rubber: materials.rubber,
+          cap: materials.brushedAluminum,
+        }),
+      );
     }
   }
 
+  // --- Embossed «ВЕРСТА» badge plate on the front face ---------------------------
+  const badgeBackingGeometry = createRoundedBox(0.64, 0.092, 0.01, 0.004, 2);
+  applyBoxUVs(badgeBackingGeometry, 0.3);
+  const badgeBacking = new Mesh(badgeBackingGeometry, materials.darkAluminum);
+  badgeBacking.position.set(0, 0.108, 0.951);
+  badgeBacking.castShadow = true;
+  badgeBacking.receiveShadow = true;
+  staticGroup.add(badgeBacking);
   const badgeTexture = createTextTexture('ВЕРСТА', {
-    width: 512,
-    height: 96,
-    color: '#eadcbd',
-    background: '#2b241c',
-    border: '#a4814e',
-    fontPx: 58,
+    width: 1024,
+    height: 128,
+    color: '#f2e6c8',
+    font: SERIF_FONT,
+    fontPx: 84,
     weight: 700,
-    maxWidth: 390,
+    maxWidth: 880,
   });
-  const badgeSource = createFlatLabelMesh(badgeTexture, 0.44, 0.082);
-  const badge = new Mesh(badgeSource.geometry, badgeSource.material);
-  badge.position.set(0, 0.105, 0.9508);
-  plinth.add(badge);
+  const badge = createFlatLabelMesh(badgeTexture, 0.56, 0.07);
+  badge.rotation.x = 0;
+  badge.position.set(0, 0.108, 0.9568);
+  staticGroup.add(badge);
+  for (const y of [0.0685, 0.1475]) {
+    const rule = new Mesh(new BoxGeometry(0.56, 0.0024, 0.003), materials.brass);
+    rule.position.set(0, y, 0.9565);
+    rule.receiveShadow = true;
+    staticGroup.add(rule);
+  }
 
-  const knobPlate = new Mesh(new CylinderGeometry(0.142, 0.146, 0.006, 36), materials.darkAluminum);
-  knobPlate.position.set(KNOB_POS.x, DECK_TOP + 0.002, KNOB_POS.z);
-  plinth.add(knobPlate);
+  // --- Analog VU meter: moulded console, aluminium bezel, cover glass ------------
+  const vu = createCanvasPanel(
+    VU_WIDTH * VU_SCALE,
+    VU_HEIGHT * VU_SCALE,
+    VU_PLANE_WIDTH,
+    VU_PLANE_HEIGHT,
+    [1.05, 0.98, 0.86],
+  );
+  drawVuFace(vu.ctx, rmsToNeedle(0));
+  vu.texture.needsUpdate = true;
+  const display = createDisplayConsole({
+    screen: vu.mesh,
+    screenWidth: VU_PLANE_WIDTH,
+    screenHeight: VU_PLANE_HEIGHT,
+    housingMaterial: materials.greyPlastic,
+    frameMaterial: materials.brushedAluminum,
+    screwMaterial: materials.brass,
+    glassMaterial: materials.screenGlass,
+    width: 0.52,
+    depth: 0.31,
+    height: 0.06,
+  });
+  display.position.set(DISPLAY_POS.x + 0.012, DISPLAY_POS.y, DISPLAY_POS.z + 0.01);
+  display.rotation.x = DISPLAY_TILT;
+  staticGroup.add(display);
 
-  root.add(plinth);
-  freezeStatic(plinth);
+  // --- Key beds, speed-button seats, faceted knob scale ---------------------------
+  for (const def of KEY_DEFS) {
+    const bedGeometry = createRoundedBox(0.172, 0.008, 0.132, 0.006, 2);
+    applyBoxUVs(bedGeometry, 0.3);
+    const bed = new Mesh(bedGeometry, materials.darkAluminum);
+    bed.position.set(KEY_ROW_X[def.id], DECK_TOP + 0.004, KEY_ROW_Z);
+    bed.castShadow = true;
+    bed.receiveShadow = true;
+    staticGroup.add(bed);
+  }
 
-  // --- Record & platter ------------------------------------------------------
+  for (const position of [RPM_33_POS, RPM_45_POS]) {
+    const seat = new Mesh(
+      latheProfile(
+        [
+          [0, 0],
+          [0.062, 0],
+          [0.066, 0.002],
+          [0.064, 0.005],
+          [0.057, 0.006],
+          [0, 0.006],
+        ],
+        40,
+      ),
+      materials.darkAluminum,
+    );
+    seat.position.set(position.x, DECK_TOP, position.z);
+    seat.receiveShadow = true;
+    staticGroup.add(seat);
+  }
+
+  staticGroup.add(
+    createKnobScale({
+      x: KNOB_POS.x,
+      z: KNOB_POS.z,
+      radius: KNOB_RADIUS,
+      ringMaterial: materials.brushedAluminum,
+      tickMaterial: darkTrim,
+    }),
+  );
+
+  // --- Tonearm rest ---------------------------------------------------------------
+  staticGroup.add(
+    createTonearmRest({
+      material: materials.greyPlastic,
+      padMaterial: materials.rubber,
+      accentMaterial: materials.brass,
+    }),
+  );
+
+  // --- Warm pilot lamp in an aluminium bezel (the lens is animated) ----------------
+  const lamp = createLed(0xffab52, 0.024, 0.034);
+  lamp.mesh.position.set(0.865, DECK_TOP + 0.017, -0.775);
+  const lampBezel = createLedBezel(materials.brushedAluminum, 0.024, 0.012);
+  lampBezel.position.set(0.865, DECK_TOP, -0.775);
+  staticGroup.add(lampBezel);
+
+  mergeStatic(staticGroup);
+  freezeStatic(staticGroup);
+  root.add(staticGroup);
+
+  // --- Record & platter -------------------------------------------------------------
   const vinyl = createVinyl({
     materials,
     platterRadius: PLATTER_RADIUS,
@@ -310,14 +549,7 @@ export function buildSovietPlayer(materials: MaterialSet): PlayerBuild {
   });
   root.add(vinyl.root);
 
-  // --- Tonearm ---------------------------------------------------------------
-  const tonearmAccent = new MeshStandardMaterial({
-    color: 0xa5321d,
-    roughness: 0.4,
-    metalness: 0.35,
-    emissive: 0x2b0a05,
-    emissiveIntensity: 0.4,
-  });
+  // --- Straight tonearm with grey base and lacquered red accents ----------------------
   const armRig = createTonearm({
     style: 'straight',
     tubeMaterial: materials.brushedAluminum.clone(),
@@ -333,34 +565,12 @@ export function buildSovietPlayer(materials: MaterialSet): PlayerBuild {
   root.add(armRig.group);
   const tonearm = new TonearmAnimator(armRig);
 
-  const restPoint = stylusRestPosition();
-  const restPost = new Mesh(new CylinderGeometry(0.022, 0.028, 0.085, 16), materials.greyPlastic);
-  restPost.position.set(restPoint.x, DECK_TOP + 0.0425, restPoint.z);
-  restPost.castShadow = true;
-  root.add(restPost);
-  const restCradle = new Mesh(new BoxGeometry(0.075, 0.014, 0.052), materials.greyPlastic);
-  restCradle.position.set(restPoint.x, DECK_TOP + 0.088, restPoint.z);
-  restCradle.castShadow = true;
-  root.add(restCradle);
-
-  // --- Analog VU meter -------------------------------------------------------
-  const display = new Group();
-  display.position.set(DISPLAY_POS.x - 0.01, DISPLAY_POS.y, DISPLAY_POS.z + 0.01);
-  display.rotation.x = DISPLAY_TILT;
-  const displayHousing = new Mesh(new BoxGeometry(0.52, 0.062, 0.3), materials.blackPlastic);
-  displayHousing.castShadow = true;
-  displayHousing.receiveShadow = true;
-  const vu = createCanvasPanel(VU_WIDTH, VU_HEIGHT, 0.462, 0.231, [0.98, 0.93, 0.86]);
-  vu.mesh.position.y = 0.0325;
-  display.add(displayHousing, vu.mesh);
-  root.add(display);
-
-  // --- Progress bar ----------------------------------------------------------
+  // --- Progress bar -------------------------------------------------------------------
   const progressBar = createProgressBar({
     z: PROGRESS_Z,
     depth: 0.048,
     height: 0.017,
-    slotMaterial: materials.blackPlastic,
+    slotMaterial: materials.darkAluminum,
     fillColor: 0xffb45a,
   });
   root.add(progressBar.group);
@@ -368,7 +578,7 @@ export function buildSovietPlayer(materials: MaterialSet): PlayerBuild {
   progressHit.position.set(PROGRESS_CENTER_X, DECK_TOP + 0.05, PROGRESS_Z);
   root.add(progressHit);
 
-  // --- Keys, speed buttons, faceted knob -------------------------------------
+  // --- Keys, speed buttons, faceted knob -----------------------------------------------
   const pressRegistry = new PressRegistry();
   const refs = createBaseRefs(vinyl, progressBar);
   for (const mesh of armRig.interactive) {
@@ -376,6 +586,7 @@ export function buildSovietPlayer(materials: MaterialSet): PlayerBuild {
   }
   refs.anchors.vu = vu.texture;
   refs.anchors.vuCtx = vu.ctx;
+  refs.bloom.push(lamp.mesh);
   registerControl(refs, 'progress', progressHit);
 
   for (const def of KEY_DEFS) {
@@ -389,7 +600,7 @@ export function buildSovietPlayer(materials: MaterialSet): PlayerBuild {
       baseMaterial: materials.ivoryPlastic,
       capColor: '#e4dcc8',
       textColor: '#2a231a',
-      fontPx: 30,
+      fontPx: 34,
     });
     root.add(button.group);
     registerControl(refs, def.id, button.hit);
@@ -410,6 +621,7 @@ export function buildSovietPlayer(materials: MaterialSet): PlayerBuild {
       round: true,
       radius: 0.046,
       baseMaterial: materials.greyPlastic,
+      ringMaterial: materials.brushedAluminum,
       capColor: '#d8cfb9',
       textColor: '#2a231a',
       fontPx: 50,
@@ -423,7 +635,7 @@ export function buildSovietPlayer(materials: MaterialSet): PlayerBuild {
   const knob = createKnob({
     x: KNOB_POS.x,
     z: KNOB_POS.z,
-    radius: 0.102,
+    radius: KNOB_RADIUS,
     height: 0.072,
     material: materials.greyPlastic,
     indicatorColor: 0xffb45a,
@@ -433,20 +645,11 @@ export function buildSovietPlayer(materials: MaterialSet): PlayerBuild {
   root.add(knob.group);
   registerControl(refs, 'volume', knob.hit);
 
-  // --- Warm pilot lamp in a metal bezel ---------------------------------------
-  const lamp = createLed(0xffab52, 0.024, 0.034);
-  lamp.mesh.position.set(0.865, DECK_TOP + 0.017, -0.775);
-  const lampBezel = new Mesh(
-    new CylinderGeometry(0.034, 0.038, 0.012, 24),
-    materials.brushedAluminum,
-  );
-  lampBezel.position.set(0.865, DECK_TOP + 0.006, -0.775);
-  lampBezel.castShadow = true;
-  root.add(lamp.mesh, lampBezel);
-  refs.bloom.push(lamp.mesh);
+  // --- LEDs -------------------------------------------------------------------------------
+  root.add(lamp.mesh);
   setLed(lamp.material, true, 3.4);
 
-  // --- Animation --------------------------------------------------------------
+  // --- Animation --------------------------------------------------------------------------
   const motor = new PlatterMotor(8, 5);
   let smoothedLevel = 0;
   let lastNeedleAngle = Number.NaN;

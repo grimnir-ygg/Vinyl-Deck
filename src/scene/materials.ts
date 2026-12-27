@@ -62,6 +62,8 @@ export interface MaterialSet {
   blackPlastic: MeshStandardMaterial;
   felt: MeshStandardMaterial;
   glass: MeshPhysicalMaterial;
+  /** Thin anti-reflective cover glass over LCD/VU panels. */
+  screenGlass: MeshPhysicalMaterial;
   vinyl: VinylMaterials;
   shared: Set<Material | Texture>;
   dispose(): void;
@@ -126,10 +128,11 @@ export function createMaterials(_anisotropy: number, textures: TextureSet): Mate
     new MeshStandardMaterial({
       name: 'table',
       ...woodMaps(textures.table),
+      color: 0x70747c,
       roughness: 1,
       metalness: 0,
-      normalScale: new Vector2(0.85, 0.85),
-      envMapIntensity: 0.55,
+      normalScale: new Vector2(0.5, 0.5),
+      envMapIntensity: 0.3,
     }),
   );
 
@@ -146,7 +149,7 @@ export function createMaterials(_anisotropy: number, textures: TextureSet): Mate
       map: textures.aluminum.albedo,
       normalMap: textures.aluminum.normal,
       roughnessMap: textures.aluminum.roughness,
-      color: 0xc9cdd1,
+      color: 0xd4dae2,
       roughness: 1,
       metalness: 1,
       anisotropy: 0.55,
@@ -178,9 +181,9 @@ export function createMaterials(_anisotropy: number, textures: TextureSet): Mate
       map: textures['anodized-black'].albedo,
       normalMap: textures['anodized-black'].normal,
       roughnessMap: textures['anodized-black'].roughness,
-      color: 0x3b3d43,
+      color: 0x3e4149,
       roughness: 1,
-      metalness: 0.88,
+      metalness: 0.72,
       normalScale: new Vector2(0.5, 0.5),
       envMapIntensity: 1.0,
     }),
@@ -193,9 +196,9 @@ export function createMaterials(_anisotropy: number, textures: TextureSet): Mate
       map: textures['anodized-black'].albedo,
       normalMap: textures['anodized-black'].normal,
       roughnessMap: textures['anodized-black'].roughness,
-      color: 0x6e727b,
+      color: 0x5c6068,
       roughness: 1,
-      metalness: 0.9,
+      metalness: 0.55,
       normalScale: new Vector2(0.5, 0.5),
       envMapIntensity: 1.0,
     }),
@@ -322,21 +325,38 @@ export function createMaterials(_anisotropy: number, textures: TextureSet): Mate
     shared,
     new MeshPhysicalMaterial({
       name: 'glass',
-      color: 0xcdd8d5,
+      color: 0xf0f4f3,
       metalness: 0,
-      roughness: 0.06,
-      transmission: 0.9,
-      thickness: 0.03,
+      roughness: 0.03,
+      transmission: 0.96,
+      thickness: 0.006,
       ior: 1.49,
       transparent: true,
       opacity: 1,
-      attenuationColor: new Color(0x9fb3ae),
-      attenuationDistance: 2.4,
-      envMapIntensity: 1.15,
+      attenuationColor: new Color(0xe2eae8),
+      attenuationDistance: 10,
+      envMapIntensity: 1.25,
       specularIntensity: 1,
-      clearcoat: 0.5,
-      clearcoatRoughness: 0.08,
+      clearcoat: 0.6,
+      clearcoatRoughness: 0.05,
       side: DoubleSide,
+    }),
+  );
+
+  const screenGlass = own(
+    shared,
+    new MeshPhysicalMaterial({
+      name: 'screenGlass',
+      color: 0xdce6ea,
+      metalness: 0,
+      roughness: 0.04,
+      transparent: true,
+      opacity: 0.1,
+      depthWrite: false,
+      clearcoat: 1,
+      clearcoatRoughness: 0.03,
+      envMapIntensity: 1.7,
+      specularIntensity: 1,
     }),
   );
 
@@ -389,6 +409,7 @@ export function createMaterials(_anisotropy: number, textures: TextureSet): Mate
     blackPlastic,
     felt,
     glass,
+    screenGlass,
     vinyl: { top: vinylTop, edge: vinylEdge },
     shared,
     dispose() {

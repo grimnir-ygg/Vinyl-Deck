@@ -294,17 +294,19 @@ export function createVinyl(options: VinylOptions): VinylRecord {
   spinGroup.name = 'vinyl-spin';
   root.add(spinGroup);
 
-  // --- Platter: solid turned aluminium with top and bottom chamfers --------
+  // --- Platter: turned metal with chamfers and a shallow recessed well ------
   const platterRadius = options.platterRadius;
+  const wellDepth = 0.004;
+  const wellRadius = platterRadius * 0.955;
   const platterProfile: Array<[number, number]> = [
     [0, 0],
     [platterRadius - 0.014, 0],
     [platterRadius, 0.01],
     [platterRadius, PLATTER_HEIGHT - 0.01],
     [platterRadius - 0.012, PLATTER_HEIGHT],
-    [platterRadius * 0.955, PLATTER_HEIGHT],
-    [platterRadius * 0.955, PLATTER_HEIGHT - 0.004],
-    [0, PLATTER_HEIGHT - 0.004],
+    [wellRadius, PLATTER_HEIGHT],
+    [wellRadius, PLATTER_HEIGHT - wellDepth],
+    [0, PLATTER_HEIGHT - wellDepth],
   ];
   const platter = new Mesh(latheProfile(platterProfile, 96), options.platterMaterial);
   platter.name = 'platter';
@@ -313,24 +315,25 @@ export function createVinyl(options: VinylOptions): VinylRecord {
   platter.receiveShadow = true;
   spinGroup.add(platter);
 
-  // --- Felt slipmat with a stitched edge lip ---------------------------------
-  const matRadius = platterRadius * 0.935;
+  // --- Felt slipmat seated in the well; its top meets VINYL_BOTTOM -----------
+  const matRadius = platterRadius * 0.932;
+  const matHeight = MAT_HEIGHT + wellDepth;
   const mat = new Mesh(
     latheProfile(
       [
         [0, 0],
         [matRadius - 0.008, 0],
         [matRadius, 0.003],
-        [matRadius, MAT_HEIGHT - 0.0014],
-        [matRadius - 0.004, MAT_HEIGHT],
-        [0, MAT_HEIGHT],
+        [matRadius, matHeight - 0.0014],
+        [matRadius - 0.004, matHeight],
+        [0, matHeight],
       ],
       72,
     ),
     options.matMaterial ?? options.materials.felt,
   );
   mat.name = 'slipmat';
-  mat.position.y = PLATTER_TOP - 0.004;
+  mat.position.y = PLATTER_TOP - wellDepth;
   mat.castShadow = true;
   mat.receiveShadow = true;
   spinGroup.add(mat);

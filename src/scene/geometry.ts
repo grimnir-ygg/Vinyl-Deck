@@ -17,14 +17,15 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
  * and thin sides instead of stretching across them. `tile` is the world size
  * of one texture repeat.
  */
-export function applyBoxUVs<T extends BufferGeometry>(geometry: T, tile = 1): T {
+export function applyBoxUVs<T extends BufferGeometry>(geometry: T, tile = 1, tileV = tile): T {
   const position = geometry.getAttribute('position');
   const normal = geometry.getAttribute('normal');
   if (!position || !normal) {
     return geometry;
   }
   const uvs = new Float32Array(position.count * 2);
-  const scale = 1 / Math.max(tile, 1e-6);
+  const scaleU = 1 / Math.max(tile, 1e-6);
+  const scaleV = 1 / Math.max(tileV, 1e-6);
   for (let i = 0; i < position.count; i += 1) {
     const x = position.getX(i);
     const y = position.getY(i);
@@ -44,8 +45,8 @@ export function applyBoxUVs<T extends BufferGeometry>(geometry: T, tile = 1): T 
       u = x;
       v = y;
     }
-    uvs[i * 2] = u * scale;
-    uvs[i * 2 + 1] = v * scale;
+    uvs[i * 2] = u * scaleU;
+    uvs[i * 2 + 1] = v * scaleV;
   }
   geometry.setAttribute('uv', new Float32BufferAttribute(uvs, 2));
   return geometry;
@@ -86,15 +87,43 @@ export function createRoundedBox(
   return new RoundedBoxGeometry(width, height, depth, segments, Math.max(safeRadius, 1e-4));
 }
 
-/** Lathe geometry from a `[radius, height]` profile around the Y axis. */
+/**
+ * Lathe geometry from a `[radius, height]` profile around the Y axis. UVs are
+ * tiled by physical size (about 0.35 world units per repeat) so mapped metals
+ * and plastics keep the same grain density as box-projected parts instead of
+ * stretching one tile around the whole circumference.
+ */
 export function latheProfile(
   points: ReadonlyArray<readonly [number, number]>,
   segments = 48,
 ): LatheGeometry {
-  return new LatheGeometry(
+  const geometry = new LatheGeometry(
     points.map(([radius, height]) => new Vector2(Math.max(radius, 0), height)),
     segments,
   );
+  let maxRadius = 0;
+  let profileLength = 0;
+  for (let index = 0; index < points.length; index += 1) {
+    const point = points[index];
+    if (!point) {
+      continue;
+    }
+    maxRadius = Math.max(maxRadius, Math.abs(point[0]));
+    if (index > 0) {
+      const previous = points[index - 1] ?? point;
+      profileLength += Math.hypot(point[0] - previous[0], point[1] - previous[1]);
+    }
+  }
+  const tilesU = Math.max(1, Math.round((Math.PI * 2 * maxRadius) / 0.35));
+  const tilesV = Math.max(1, Math.round(profileLength / 0.35));
+  const uv = geometry.getAttribute('uv');
+  if (uv && (tilesU > 1 || tilesV > 1)) {
+    for (let i = 0; i < uv.count; i += 1) {
+      uv.setXY(i, uv.getX(i) * tilesU, uv.getY(i) * tilesV);
+    }
+    uv.needsUpdate = true;
+  }
+  return geometry;
 }
 
 export interface MergeStaticOptions {

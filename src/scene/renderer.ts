@@ -19,6 +19,7 @@ import {
   SelectiveBloomEffect,
   ToneMappingEffect,
   ToneMappingMode,
+  VignetteEffect,
 } from 'postprocessing';
 
 import { buildPlayers, type PlayerMap } from '../players/factory';
@@ -95,13 +96,16 @@ function poseValues(pose: CameraPose): PoseValues {
 
 const BLOOM = {
   blendFunction: BlendFunction.SCREEN,
-  luminanceThreshold: 0.32,
-  luminanceSmoothing: 0.32,
-  intensity: 0.72,
+  luminanceThreshold: 0.85,
+  luminanceSmoothing: 0.3,
+  intensity: 0.5,
   mipmapBlur: true,
-  radius: 0.5,
+  radius: 0.35,
   levels: 6,
 } as const;
+
+const MSAA_SAMPLES = 4;
+const TONE_MAPPING_EXPOSURE = 1.18;
 
 const CAMERA_FLY_SECONDS = 0.62;
 const SNAPSHOT_FADE_SECONDS = 0.42;
@@ -129,19 +133,20 @@ export function createScene(
   // now comes from the light's shadow.radius (see lighting.ts).
   renderer.shadowMap.type = PCFShadowMap;
   renderer.toneMapping = NoToneMapping; // ACES Filmic is applied by the composer.
+  renderer.toneMappingExposure = TONE_MAPPING_EXPOSURE;
   renderer.outputColorSpace = SRGBColorSpace;
   renderer.info.autoReset = false;
 
   const scene = new Scene();
-  const backdrop = new Color(0x08090b);
+  const backdrop = new Color(0x07080a);
   scene.background = backdrop;
-  scene.fog = new Fog(0x08090b, 5.4, 10.8);
+  scene.fog = new Fog(0x07080a, 4.8, 10.2);
 
   const camera = new PerspectiveCamera(30, 1, 0.1, 60);
 
   const environment: SceneEnvironment = createEnvironment(renderer);
   scene.environment = environment.texture;
-  scene.environmentIntensity = 0.36;
+  scene.environmentIntensity = 0.85;
 
   const anisotropy = renderer.capabilities.getMaxAnisotropy();
   const materials: MaterialSet = createMaterials(anisotropy, getTextureSet(anisotropy));
@@ -156,17 +161,29 @@ export function createScene(
   let activeId: PlayerId = options.initialPlayer ?? 'hifi';
   let active: PlayerBuild = players[activeId];
   active.root.visible = true;
+  scene.environment = environment.setStyle(activeId);
 
-  // --- Post-processing: mossless MSAA via SMAA, selective bloom, ACES --------
-  const composer = new EffectComposer(renderer, { frameBufferType: HalfFloatType });
+  // --- Post-processing: MSAA 4× (SMAA fallback), selective bloom, ACES ------
+  let composer: EffectComposer;
+  try {
+    composer = new EffectComposer(renderer, {
+      frameBufferType: HalfFloatType,
+      multisampling: MSAA_SAMPLES,
+    });
+  } catch {
+    composer = new EffectComposer(renderer, { frameBufferType: HalfFloatType });
+  }
+  const useSmaa = composer.multisampling === 0;
   const renderPass = new RenderPass(scene, camera);
   const bloom = new SelectiveBloomEffect(scene, camera, { ...BLOOM });
   const toneMapping = new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC });
-  const gradePass = new EffectPass(camera, bloom, toneMapping);
-  const smaaPass = new EffectPass(camera, new SMAAEffect());
+  const vignette = new VignetteEffect({ offset: 0.55, darkness: 0.2 });
+  const gradePass = new EffectPass(camera, bloom, toneMapping, vignette);
   composer.addPass(renderPass);
   composer.addPass(gradePass);
-  composer.addPass(smaaPass);
+  if (useSmaa) {
+    composer.addPass(new EffectPass(camera, new SMAAEffect()));
+  }
 
   const applyBloomSelection = (player: PlayerBuild): void => {
     bloom.selection.clear();
@@ -397,6 +414,7 @@ export function createScene(
     activeId = id;
     active = players[id];
     active.root.visible = true;
+    scene.environment = environment.setStyle(id);
     applyBloomSelection(active);
 
     if (latestView) {

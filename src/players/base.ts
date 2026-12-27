@@ -20,7 +20,13 @@ import {
 import { applyBoxUVs, createRoundedBox, latheProfile } from '../scene/geometry';
 import { createCanvasSurface, type MaterialSet } from '../scene/materials';
 import { createKnurlGeometry } from '../scene/parts';
-import { TONEARM_HEIGHT_ABOVE_RECORD } from '../scene/tonearm';
+import {
+  MAX_LIFT,
+  TONEARM_ANGLES,
+  TONEARM_HEIGHT_ABOVE_RECORD,
+  TONEARM_PIVOT_X,
+  TONEARM_PIVOT_Z,
+} from '../scene/tonearm';
 import type { TonearmAnimator, TonearmRig } from '../scene/tonearm';
 import type { FpsCap, PlayerCommand, PlayerId, Rpm } from '../types/player';
 import type { Track } from '../types/track';
@@ -167,6 +173,8 @@ export interface TextTextureOptions {
   round?: boolean;
   maxWidth?: number;
   letterSpacing?: number;
+  /** CSS font stack; defaults to the shared UI sans. */
+  font?: string;
 }
 
 export function createTextTexture(text: string, options: TextTextureOptions = {}): CanvasTexture {
@@ -200,7 +208,7 @@ export function createTextTexture(text: string, options: TextTextureOptions = {}
   }
 
   const fontPx = options.fontPx ?? 42;
-  ctx.font = `${options.weight ?? 600} ${fontPx}px ${UI_FONT}`;
+  ctx.font = `${options.weight ?? 600} ${fontPx}px ${options.font ?? UI_FONT}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = options.color ?? '#e8e0d2';
@@ -716,21 +724,32 @@ export function createProgressBar(options: ProgressBarOptions): ProgressBarHandl
   const slotMaterial = (options.slotMaterial as MeshStandardMaterial).clone();
   slotMaterial.color.multiplyScalar(0.22);
 
-  // Machined frame that sits proud of the panel, with a dark slot inside.
-  const frame = new Mesh(
-    createRoundedBox(PROGRESS_LENGTH + 0.056, 0.014, options.depth * 1.75, 0.005, 3),
-    frameMaterial,
+  // Machined frame sitting proud of the panel with a dark slot and a glowing
+  // inlay. The frame stays compact so it never collides with the LED bezels
+  // at the row below.
+  const frameGeometry = createRoundedBox(
+    PROGRESS_LENGTH + 0.044,
+    0.012,
+    options.depth * 0.9,
+    0.004,
+    2,
   );
-  frame.position.set(PROGRESS_CENTER_X, DECK_TOP + 0.005, options.z);
+  applyBoxUVs(frameGeometry, 0.32);
+  const frame = new Mesh(frameGeometry, frameMaterial);
+  frame.position.set(PROGRESS_CENTER_X, DECK_TOP + 0.004, options.z);
   frame.castShadow = true;
   frame.receiveShadow = true;
   group.add(frame);
 
-  const bg = new Mesh(new BoxGeometry(PROGRESS_LENGTH, 0.006, options.depth), slotMaterial);
-  bg.position.set(PROGRESS_CENTER_X, DECK_TOP + 0.0115, options.z);
+  const slugGeometry = applyBoxUVs(
+    new BoxGeometry(PROGRESS_LENGTH, 0.003, options.depth * 0.5),
+    0.32,
+  );
+  const bg = new Mesh(slugGeometry, slotMaterial);
+  bg.position.set(PROGRESS_CENTER_X, DECK_TOP + 0.0105, options.z);
   bg.receiveShadow = true;
 
-  const fillHeight = options.height * 0.62;
+  const fillHeight = options.height * 0.55;
   const fillMaterial = new MeshStandardMaterial({
     color: 0x050505,
     emissive: options.fillColor,
@@ -739,12 +758,12 @@ export function createProgressBar(options: ProgressBarOptions): ProgressBarHandl
     metalness: 0,
   });
   const fill = new Mesh(
-    new BoxGeometry(PROGRESS_LENGTH, fillHeight, options.depth * 0.55),
+    new BoxGeometry(PROGRESS_LENGTH, fillHeight, options.depth * 0.28),
     fillMaterial,
   );
   fill.position.set(
     PROGRESS_X_MIN + PROGRESS_LENGTH * 0.0005,
-    DECK_TOP + 0.0115 + fillHeight * 0.35,
+    DECK_TOP + 0.0125 + fillHeight * 0.3,
     options.z,
   );
   fill.scale.x = 0.001;
@@ -1019,4 +1038,275 @@ export function createCanvasPanel(
   const mesh = new Mesh(new PlaneGeometry(planeWidth, planeHeight), material);
   mesh.rotation.x = -Math.PI / 2;
   return { mesh, material, texture, ctx };
+}
+
+// ---------------------------------------------------------------------------
+// Assembled hardware: display console, knob scale, tonearm rest
+// ---------------------------------------------------------------------------
+
+export interface DisplayConsoleOptions {
+  /** Already tilted LCD/VU plane (`createCanvasPanel`), positioned by the console. */
+  screen: Mesh;
+  screenWidth: number;
+  screenHeight: number;
+  housingMaterial: Material;
+  frameMaterial: Material;
+  screwMaterial?: Material;
+  glassMaterial?: Material;
+  width?: number;
+  depth?: number;
+  height?: number;
+}
+
+/**
+ * Beveled console housing with a raised bezel, recessed screen, corner screws
+ * and an optional flush cover glass. Origin is the housing centre; the caller
+ * places the group at `DISPLAY_POS` and applies `DISPLAY_TILT`.
+ */
+export function createDisplayConsole(options: DisplayConsoleOptions): Group {
+  const width = options.width ?? 0.5;
+  const depth = options.depth ?? 0.25;
+  const height = options.height ?? 0.054;
+  const top = height / 2;
+  const group = new Group();
+  group.name = 'display-console';
+
+  const housingGeometry = createRoundedBox(width, height, depth, 0.011, 3);
+  applyBoxUVs(housingGeometry, 0.4);
+  const housing = new Mesh(housingGeometry, options.housingMaterial);
+  housing.castShadow = true;
+  housing.receiveShadow = true;
+  group.add(housing);
+
+  // Raised bezel framing the recessed screen.
+  const bar = 0.022;
+  const frameHeight = 0.012;
+  const frameY = top + 0.004;
+  const outerWidth = options.screenWidth + bar * 2;
+  const halfX = options.screenWidth / 2 + bar / 2;
+  const halfZ = options.screenHeight / 2 + bar / 2;
+  for (const z of [-halfZ, halfZ]) {
+    const geometry = createRoundedBox(outerWidth, frameHeight, bar, 0.004, 2);
+    applyBoxUVs(geometry, 0.25);
+    const mesh = new Mesh(geometry, options.frameMaterial);
+    mesh.position.set(0, frameY, z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  for (const x of [-halfX, halfX]) {
+    const geometry = createRoundedBox(bar, frameHeight, options.screenHeight, 0.004, 2);
+    applyBoxUVs(geometry, 0.25);
+    const mesh = new Mesh(geometry, options.frameMaterial);
+    mesh.position.set(x, frameY, 0);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+
+  options.screen.position.set(0, top + 0.001, 0);
+  group.add(options.screen);
+
+  if (options.glassMaterial) {
+    const glass = new Mesh(
+      new PlaneGeometry(options.screenWidth + 0.028, options.screenHeight + 0.028),
+      options.glassMaterial,
+    );
+    glass.rotation.x = -Math.PI / 2;
+    glass.position.y = top + 0.0105;
+    glass.renderOrder = 3;
+    glass.raycast = () => undefined;
+    group.add(glass);
+  }
+
+  if (options.screwMaterial) {
+    const screwX = width / 2 - 0.024;
+    const screwZ = depth / 2 - 0.02;
+    for (const [x, z] of [
+      [-screwX, -screwZ],
+      [screwX, -screwZ],
+      [-screwX, screwZ],
+      [screwX, screwZ],
+    ] as const) {
+      const screw = new Mesh(
+        latheProfile(
+          [
+            [0, 0],
+            [0.0065, 0],
+            [0.0065, 0.002],
+            [0.0048, 0.0034],
+            [0, 0.0034],
+          ],
+          16,
+        ),
+        options.screwMaterial,
+      );
+      screw.position.set(x, top - 0.0005, z);
+      group.add(screw);
+    }
+  }
+
+  return group;
+}
+
+export interface KnobScaleOptions {
+  x: number;
+  z: number;
+  /** Radius of the knob the scale surrounds. */
+  radius: number;
+  ringMaterial: Material;
+  tickMaterial: Material;
+  ticks?: number;
+  /** Half-angle of the tick arc in radians; the front arc stays open. */
+  spread?: number;
+}
+
+/** Machined ring and engraved tick marks printed around the volume knob. */
+export function createKnobScale(options: KnobScaleOptions): Group {
+  const group = new Group();
+  group.name = 'knob-scale';
+  group.position.set(options.x, DECK_TOP, options.z);
+  const r = options.radius;
+
+  const ring = new Mesh(
+    latheProfile(
+      [
+        [r * 1.24, 0],
+        [r * 1.42, 0],
+        [r * 1.45, 0.0028],
+        [r * 1.4, 0.0055],
+        [r * 1.25, 0.0055],
+        [r * 1.22, 0.003],
+      ],
+      64,
+    ),
+    options.ringMaterial,
+  );
+  ring.receiveShadow = true;
+  group.add(ring);
+
+  const count = options.ticks ?? 11;
+  const spread = options.spread ?? (135 * Math.PI) / 180;
+  const tickRadius = r * 1.6;
+  for (let index = 0; index < count; index += 1) {
+    const angle = -spread + (2 * spread * index) / (count - 1);
+    const tick = new Mesh(new BoxGeometry(0.004, 0.003, 0.018), options.tickMaterial);
+    // 0 rad points toward the back of the deck; ticks fan out to ±spread.
+    tick.position.set(Math.sin(angle) * tickRadius, 0.0016, -Math.cos(angle) * tickRadius);
+    tick.rotation.y = Math.PI - angle;
+    group.add(tick);
+  }
+  return group;
+}
+
+export interface TonearmRestOptions {
+  material: Material;
+  padMaterial: Material;
+  accentMaterial?: Material;
+}
+
+/**
+ * Tonearm parking post: turned base and pillar, U-shaped cradle with a rubber
+ * pad and prongs, placed where the tube actually rests when the arm is parked
+ * (radius 0.70 along the rest angle, lifted by `MAX_LIFT`).
+ */
+export function createTonearmRest(options: TonearmRestOptions): Group {
+  const angle = TONEARM_ANGLES.rest;
+  const distance = 0.7;
+  const group = new Group();
+  group.name = 'tonearm-rest';
+  group.position.set(
+    TONEARM_PIVOT_X + distance * Math.cos(angle),
+    DECK_TOP,
+    TONEARM_PIVOT_Z - distance * Math.sin(angle),
+  );
+  group.rotation.y = angle;
+
+  const tubeY = TONEARM_PIVOT_Y + distance * Math.sin(MAX_LIFT) - DECK_TOP;
+  const saddleHeight = 0.018;
+  const saddleTop = tubeY - 0.016;
+  const postTop = saddleTop - saddleHeight;
+
+  const base = new Mesh(
+    latheProfile(
+      [
+        [0, 0],
+        [0.062, 0],
+        [0.066, 0.004],
+        [0.06, 0.009],
+        [0.042, 0.011],
+        [0, 0.011],
+      ],
+      40,
+    ),
+    options.material,
+  );
+  base.castShadow = true;
+  base.receiveShadow = true;
+  group.add(base);
+
+  const post = new Mesh(
+    latheProfile(
+      [
+        [0, 0.009],
+        [0.034, 0.009],
+        [0.034, 0.018],
+        [0.026, 0.026],
+        [0.019, postTop * 0.5],
+        [0.017, postTop - 0.016],
+        [0.024, postTop - 0.01],
+        [0.024, postTop],
+        [0, postTop],
+      ],
+      32,
+    ),
+    options.material,
+  );
+  post.castShadow = true;
+  post.receiveShadow = true;
+  group.add(post);
+
+  if (options.accentMaterial) {
+    const collar = new Mesh(
+      latheProfile(
+        [
+          [0.024, postTop * 0.5 - 0.008],
+          [0.028, postTop * 0.5 - 0.006],
+          [0.028, postTop * 0.5 + 0.006],
+          [0.024, postTop * 0.5 + 0.008],
+        ],
+        32,
+      ),
+      options.accentMaterial,
+    );
+    collar.castShadow = true;
+    group.add(collar);
+  }
+
+  const saddleGeometry = createRoundedBox(0.105, saddleHeight, 0.07, 0.006, 3);
+  applyBoxUVs(saddleGeometry, 0.25);
+  const saddle = new Mesh(saddleGeometry, options.material);
+  saddle.position.set(0, saddleTop - saddleHeight / 2, 0);
+  saddle.castShadow = true;
+  saddle.receiveShadow = true;
+  group.add(saddle);
+
+  const padGeometry = createRoundedBox(0.086, 0.006, 0.05, 0.0025, 2);
+  applyBoxUVs(padGeometry, 0.2);
+  const pad = new Mesh(padGeometry, options.padMaterial);
+  pad.position.set(0, saddleTop + 0.002, 0);
+  pad.receiveShadow = true;
+  group.add(pad);
+
+  for (const z of [-0.037, 0.037]) {
+    const prongGeometry = createRoundedBox(0.06, 0.052, 0.012, 0.004, 2);
+    applyBoxUVs(prongGeometry, 0.2);
+    const prong = new Mesh(prongGeometry, options.material);
+    prong.position.set(-0.008, saddleTop + 0.014, z);
+    prong.castShadow = true;
+    prong.receiveShadow = true;
+    group.add(prong);
+  }
+
+  return group;
 }

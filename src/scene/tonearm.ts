@@ -13,7 +13,7 @@ import {
 
 import { clamp, clamp01, damp, lerp, ratioToAngle } from '../utils/math';
 import type { SceneView } from '../players/base';
-import { applyBoxUVs, createRoundedBox, latheProfile } from './geometry';
+import { applyBoxUVs, createRoundedBox, latheProfile, mergeStatic } from './geometry';
 
 export const TONEARM_PIVOT_X = 0.8;
 export const TONEARM_PIVOT_Z = -0.52;
@@ -101,7 +101,8 @@ export interface TonearmRig {
   getAngle(): number;
 }
 
-const MAX_LIFT = 0.11;
+/** Lift angle (radians) applied to `pitchGroup` when the arm is parked. */
+export const MAX_LIFT = 0.11;
 
 function shadowed<T extends Mesh>(mesh: T, cast = true, receive = true): T {
   mesh.castShadow = cast;
@@ -112,6 +113,8 @@ function shadowed<T extends Mesh>(mesh: T, cast = true, receive = true): T {
 export function createTonearm(options: TonearmRigOptions): TonearmRig {
   const group = new Group();
   group.name = 'tonearm';
+  const baseParts = new Group();
+  baseParts.name = 'tonearm-base';
 
   // --- Bearing base flange with hex bolts ------------------------------------
   const baseTop = 0.024;
@@ -134,7 +137,7 @@ export function createTonearm(options: TonearmRigOptions): TonearmRig {
   );
   base.position.set(TONEARM_PIVOT_X, options.baseY, TONEARM_PIVOT_Z);
   shadowed(base);
-  group.add(base);
+  baseParts.add(base);
 
   for (const angle of [0.55, 2.65, 4.75]) {
     const bolt = new Mesh(new CylinderGeometry(0.011, 0.011, 0.007, 6), options.metalMaterial);
@@ -145,7 +148,7 @@ export function createTonearm(options: TonearmRigOptions): TonearmRig {
     );
     bolt.rotation.y = angle;
     shadowed(bolt);
-    group.add(bolt);
+    baseParts.add(bolt);
   }
 
   // --- Bearing collar and pillar ---------------------------------------------
@@ -171,7 +174,7 @@ export function createTonearm(options: TonearmRigOptions): TonearmRig {
   );
   collar.position.set(TONEARM_PIVOT_X, options.baseY + baseTop + flangeExtra, TONEARM_PIVOT_Z);
   shadowed(collar);
-  group.add(collar);
+  baseParts.add(collar);
 
   const pillarBottom = options.baseY + baseTop + flangeExtra + 0.062;
   const pillarHeight = Math.max(0.02, options.pivotY - pillarBottom);
@@ -181,7 +184,7 @@ export function createTonearm(options: TonearmRigOptions): TonearmRig {
   );
   pillar.position.set(TONEARM_PIVOT_X, pillarBottom + pillarHeight / 2, TONEARM_PIVOT_Z);
   shadowed(pillar);
-  group.add(pillar);
+  baseParts.add(pillar);
 
   const pillarBand = new Mesh(new CylinderGeometry(0.041, 0.041, 0.012, 32), options.metalMaterial);
   pillarBand.position.set(
@@ -190,7 +193,10 @@ export function createTonearm(options: TonearmRigOptions): TonearmRig {
     TONEARM_PIVOT_Z,
   );
   shadowed(pillarBand);
-  group.add(pillarBand);
+  baseParts.add(pillarBand);
+
+  mergeStatic(baseParts);
+  group.add(baseParts);
 
   // --- Yaw / pitch gimbal ------------------------------------------------------
   const yawGroup = new Group();
@@ -431,6 +437,10 @@ export function createTonearm(options: TonearmRigOptions): TonearmRig {
   hit.position.set(0.34, -0.01, 0);
   hit.userData.vinylHit = true;
   pitchGroup.add(hit);
+
+  // The arm moves as one rigid body, so its opaque pieces can share draw
+  // calls: the invisible hit volume is skipped by mergeStatic.
+  mergeStatic(pitchGroup);
 
   let angle = TONEARM_ANGLES.rest;
   let liftAmount = 1;

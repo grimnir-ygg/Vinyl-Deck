@@ -2,7 +2,6 @@ import {
   AdditiveBlending,
   BoxGeometry,
   BufferGeometry,
-  CylinderGeometry,
   Float32BufferAttribute,
   Group,
   Mesh,
@@ -11,9 +10,11 @@ import {
   PointsMaterial,
 } from 'three';
 
+import { applyBoxUVs, createRoundedBox, latheProfile, mergeStatic } from '../scene/geometry';
 import { createLighting } from '../scene/lighting';
 import type { MaterialSet } from '../scene/materials';
-import { TonearmAnimator, createTonearm, stylusRestPosition } from '../scene/tonearm';
+import { createContactShadow, createFoot, createLedBezel, createScrew } from '../scene/parts';
+import { TonearmAnimator, createTonearm } from '../scene/tonearm';
 import { createVinyl } from '../scene/vinyl';
 import type { PlayerCommand } from '../types/player';
 import { damp, positiveModulo, volumeToKnobAngle } from '../utils/math';
@@ -42,13 +43,16 @@ import {
   TONEARM_PIVOT_Y,
   createBaseRefs,
   createCanvasPanel,
+  createDisplayConsole,
   createFlatLabelMesh,
   createHitVolume,
   createKeyButton,
   createKnob,
+  createKnobScale,
   createLed,
   createProgressBar,
   createTextTexture,
+  createTonearmRest,
   drawLcdScreen,
   freezeStatic,
   makePlayerBuild,
@@ -56,6 +60,7 @@ import {
   setLed,
   setProgressBar,
   type ControlId,
+  type LedHandle,
   type PlayerBuild,
   type SceneView,
 } from './base';
@@ -81,6 +86,10 @@ const STROBE_COUNT = 24;
 const STROBE_RADIUS = 0.675;
 const LEVER_X = 0.62;
 
+const DECK_WIDTH = PLINTH_WIDTH - 0.035;
+const DECK_DEPTH = PLINTH_DEPTH - 0.02;
+const KNOB_RADIUS = 0.095;
+
 export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
   const root = new Group();
   root.name = 'player-dj';
@@ -89,64 +98,235 @@ export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
   const lighting = createLighting('dj');
   root.add(lighting.group);
 
-  // --- Matte black plinth with rubber feet and corner screws ----------------
-  const plinth = new Group();
-  const body = new Mesh(
-    new BoxGeometry(PLINTH_WIDTH, PLINTH_HEIGHT, PLINTH_DEPTH),
-    materials.blackMetal,
-  );
+  const contactShadow = createContactShadow(2.9, 2.74, 0.66);
+  contactShadow.position.set(0, 0.0015, 0.05);
+  root.add(contactShadow);
+
+  // Player-owned accent materials: roughened black trim and anodized red.
+  const darkTrim = materials.blackPlastic.clone();
+  darkTrim.color.setHex(0x101216);
+  darkTrim.roughness = 0.8;
+  darkTrim.name = 'dj-trim';
+  const redAccent = new MeshStandardMaterial({
+    name: 'dj-red',
+    color: 0xb3261f,
+    emissive: 0x4a0b08,
+    emissiveIntensity: 0.45,
+    roughness: 0.36,
+    metalness: 0.4,
+  });
+
+  const staticGroup = new Group();
+  staticGroup.name = 'dj-static';
+
+  // --- Matte black case with rounded bevels ----------------------------------
+  const bodyGeometry = createRoundedBox(PLINTH_WIDTH, PLINTH_HEIGHT, PLINTH_DEPTH, 0.03, 4);
+  applyBoxUVs(bodyGeometry, 0.55);
+  const body = new Mesh(bodyGeometry, materials.blackMetal);
   body.position.set(0, PLINTH_CENTER_Y, 0.05);
   body.castShadow = true;
   body.receiveShadow = true;
-  plinth.add(body);
+  staticGroup.add(body);
 
-  const deckPlate = new Mesh(
-    new BoxGeometry(PLINTH_WIDTH - 0.03, DECK_PLATE_HEIGHT, PLINTH_DEPTH - 0.03),
-    materials.charcoalMetal,
-  );
+  const gapGeometry = createRoundedBox(DECK_WIDTH + 0.011, 0.006, DECK_DEPTH + 0.011, 0.005, 2);
+  applyBoxUVs(gapGeometry, 0.3);
+  const gap = new Mesh(gapGeometry, darkTrim);
+  gap.position.set(0, PLINTH_TOP + 0.001, 0.05);
+  gap.receiveShadow = true;
+  staticGroup.add(gap);
+
+  const deckGeometry = createRoundedBox(DECK_WIDTH, DECK_PLATE_HEIGHT, DECK_DEPTH, 0.006, 3);
+  applyBoxUVs(deckGeometry, 0.5);
+  const deckPlate = new Mesh(deckGeometry, materials.charcoalMetal);
   deckPlate.position.set(0, PLINTH_TOP + DECK_PLATE_HEIGHT / 2, 0.05);
   deckPlate.castShadow = true;
   deckPlate.receiveShadow = true;
-  plinth.add(deckPlate);
+  staticGroup.add(deckPlate);
 
-  for (const x of [-0.84, 0.84]) {
-    for (const z of [-0.64, 0.74]) {
-      const foot = new Mesh(new CylinderGeometry(0.095, 0.085, 0.034, 24), materials.rubber);
-      foot.position.set(x, 0.017, z);
-      foot.castShadow = true;
-      plinth.add(foot);
-    }
-  }
-
+  // --- Corner hex bolts --------------------------------------------------------
   for (const x of [-0.925, 0.925]) {
     for (const z of [-0.8, 0.89]) {
-      const screw = new Mesh(new CylinderGeometry(0.016, 0.016, 0.008, 6), materials.chrome);
-      screw.position.set(x, DECK_TOP + 0.004, z);
-      plinth.add(screw);
+      staticGroup.add(
+        createScrew({
+          x,
+          y: DECK_TOP,
+          z,
+          radius: 0.015,
+          height: 0.006,
+          material: materials.chrome,
+          style: 'hex',
+          rotationY: (x + z) * 1.7,
+        }),
+      );
     }
   }
 
+  // --- Side cooling vents ------------------------------------------------------
+  for (const side of [-1, 1]) {
+    for (let index = 0; index < 7; index += 1) {
+      const vent = new Mesh(new BoxGeometry(0.01, 0.016, 0.11), darkTrim);
+      vent.position.set(side * (PLINTH_WIDTH / 2 + 0.0008), PLINTH_CENTER_Y, -0.42 + index * 0.15);
+      staticGroup.add(vent);
+    }
+  }
+
+  // --- Rubber feet with dark aluminium caps -------------------------------------
+  for (const x of [-0.84, 0.84]) {
+    for (const z of [-0.64, 0.74]) {
+      staticGroup.add(
+        createFoot({
+          x,
+          z,
+          radius: 0.095,
+          height: 0.034,
+          rubber: materials.rubber,
+          cap: materials.darkAluminum,
+        }),
+      );
+    }
+  }
+
+  // --- Anodized badge plate with a red race stripe --------------------------------
+  const badgeBackingGeometry = createRoundedBox(0.64, 0.09, 0.01, 0.004, 2);
+  applyBoxUVs(badgeBackingGeometry, 0.3);
+  const badgeBacking = new Mesh(badgeBackingGeometry, materials.blackMetal);
+  badgeBacking.position.set(0, 0.108, 0.951);
+  badgeBacking.castShadow = true;
+  badgeBacking.receiveShadow = true;
+  staticGroup.add(badgeBacking);
   const badgeTexture = createTextTexture('VINYL DECK · DJ', {
-    width: 512,
-    height: 64,
-    color: '#98a3b1',
-    fontPx: 30,
-    weight: 700,
+    width: 1024,
+    height: 128,
+    color: '#e8eff8',
+    fontPx: 66,
+    weight: 800,
+    maxWidth: 900,
   });
-  const badgeSource = createFlatLabelMesh(badgeTexture, 0.5, 0.062);
-  const badge = new Mesh(badgeSource.geometry, badgeSource.material);
-  badge.position.set(0, 0.105, 0.9508);
-  plinth.add(badge);
+  const badge = createFlatLabelMesh(badgeTexture, 0.56, 0.07);
+  badge.rotation.x = 0;
+  badge.position.set(0, 0.108, 0.9568);
+  staticGroup.add(badge);
+  const badgeStripe = new Mesh(new BoxGeometry(0.56, 0.004, 0.003), redAccent);
+  badgeStripe.position.set(0, 0.0685, 0.9565);
+  staticGroup.add(badgeStripe);
+  const badgeRule = new Mesh(new BoxGeometry(0.56, 0.0016, 0.003), materials.chrome);
+  badgeRule.position.set(0, 0.1475, 0.9565);
+  staticGroup.add(badgeRule);
 
-  const knobRing = new Mesh(new CylinderGeometry(0.135, 0.14, 0.006, 40), materials.blackMetal);
-  knobRing.position.set(KNOB_POS.x, DECK_TOP + 0.002, KNOB_POS.z);
-  knobRing.receiveShadow = true;
-  plinth.add(knobRing);
+  // --- Ice-blue LCD console under cover glass -------------------------------------
+  const lcd = createCanvasPanel(1024, 256, 0.43, 0.1075, [0.98, 1.08, 1.2]);
+  const display = createDisplayConsole({
+    screen: lcd.mesh,
+    screenWidth: 0.43,
+    screenHeight: 0.1075,
+    housingMaterial: materials.blackMetal,
+    frameMaterial: materials.charcoalMetal,
+    screwMaterial: materials.chrome,
+    glassMaterial: materials.screenGlass,
+    width: 0.5,
+    depth: 0.25,
+    height: 0.054,
+  });
+  display.position.set(DISPLAY_POS.x, DISPLAY_POS.y, DISPLAY_POS.z);
+  display.rotation.x = DISPLAY_TILT;
+  staticGroup.add(display);
 
-  root.add(plinth);
-  freezeStatic(plinth);
+  // --- Key beds, speed-button seats, knob scale -----------------------------------
+  for (const def of KEY_DEFS) {
+    const bedGeometry = createRoundedBox(0.16, 0.008, 0.105, 0.006, 2);
+    applyBoxUVs(bedGeometry, 0.3);
+    const bed = new Mesh(bedGeometry, darkTrim);
+    bed.position.set(KEY_ROW_X[def.id], DECK_TOP + 0.004, KEY_ROW_Z + 0.008);
+    bed.castShadow = true;
+    bed.receiveShadow = true;
+    staticGroup.add(bed);
+  }
 
-  // --- Record, mat and strobe dots -----------------------------------------
+  for (const position of [RPM_33_POS, RPM_45_POS]) {
+    const seat = new Mesh(
+      latheProfile(
+        [
+          [0, 0],
+          [0.06, 0],
+          [0.064, 0.002],
+          [0.062, 0.005],
+          [0.055, 0.006],
+          [0, 0.006],
+        ],
+        40,
+      ),
+      darkTrim,
+    );
+    seat.position.set(position.x, DECK_TOP, position.z);
+    seat.receiveShadow = true;
+    staticGroup.add(seat);
+  }
+
+  staticGroup.add(
+    createKnobScale({
+      x: KNOB_POS.x,
+      z: KNOB_POS.z,
+      radius: KNOB_RADIUS,
+      ringMaterial: materials.darkAluminum,
+      tickMaterial: materials.chrome,
+    }),
+  );
+
+  // --- START/STOP lever gate: metal plate, guide rails and travel slot ------------
+  const gateGeometry = createRoundedBox(0.12, 0.012, 0.105, 0.006, 3);
+  applyBoxUVs(gateGeometry, 0.3);
+  const gate = new Mesh(gateGeometry, materials.darkAluminum);
+  gate.position.set(LEVER_X, DECK_TOP + 0.004, 0.858);
+  gate.castShadow = true;
+  gate.receiveShadow = true;
+  staticGroup.add(gate);
+  for (const side of [-1, 1]) {
+    const rail = new Mesh(new BoxGeometry(0.008, 0.008, 0.088), materials.chrome);
+    rail.position.set(LEVER_X + side * 0.028, DECK_TOP + 0.013, 0.858);
+    rail.castShadow = true;
+    staticGroup.add(rail);
+  }
+  const slot = new Mesh(new BoxGeometry(0.03, 0.002, 0.088), darkTrim);
+  slot.position.set(LEVER_X, DECK_TOP + 0.011, 0.858);
+  staticGroup.add(slot);
+
+  // --- Tonearm rest ----------------------------------------------------------------
+  staticGroup.add(
+    createTonearmRest({
+      material: materials.blackMetal,
+      padMaterial: materials.rubber,
+      accentMaterial: redAccent,
+    }),
+  );
+
+  // --- LED bezels (lenses themselves are animated) ---------------------------------
+  const createStatusLed = (
+    color: number,
+    radius: number,
+    height: number,
+    x: number,
+    z: number,
+    bezelHeight = 0.006,
+  ): LedHandle => {
+    const led = createLed(color, radius, height);
+    led.mesh.position.set(x, DECK_TOP + height / 2, z);
+    const bezel = createLedBezel(materials.chrome, radius, bezelHeight);
+    bezel.position.set(x, DECK_TOP, z);
+    staticGroup.add(bezel);
+    return led;
+  };
+  const startLed = createStatusLed(0xff3a2c, 0.016, 0.014, LEVER_X, 0.782);
+  const playLed = createStatusLed(0x9fe0ff, 0.012, 0.012, KEY_ROW_X['play-pause'], 0.785);
+  const muteLed = createStatusLed(0xff4a3c, 0.012, 0.012, KEY_ROW_X.mute, 0.785);
+  const rpm33Led = createStatusLed(0x8fd4ff, 0.012, 0.012, RPM_33_POS.x, 0.785);
+  const rpm45Led = createStatusLed(0x8fd4ff, 0.012, 0.012, RPM_45_POS.x, 0.785);
+  const pilotLed = createStatusLed(0xff4a3c, 0.015, 0.012, 0.875, -0.78);
+
+  mergeStatic(staticGroup);
+  freezeStatic(staticGroup);
+  root.add(staticGroup);
+
+  // --- Record, mat and physical strobe dots ------------------------------------------
   const vinyl = createVinyl({
     materials,
     platterRadius: PLATTER_RADIUS + 0.02,
@@ -161,7 +341,7 @@ export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
   for (let index = 0; index < STROBE_COUNT; index += 1) {
     const angle = (index / STROBE_COUNT) * Math.PI * 2;
     strobePositions[index * 3] = Math.cos(angle) * STROBE_RADIUS;
-    strobePositions[index * 3 + 1] = PLATTER_TOP + 0.004;
+    strobePositions[index * 3 + 1] = PLATTER_TOP + 0.0015;
     strobePositions[index * 3 + 2] = Math.sin(angle) * STROBE_RADIUS;
   }
   const strobeGeometry = new BufferGeometry();
@@ -179,14 +359,7 @@ export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
   strobe.name = 'dj-strobe';
   vinyl.spinGroup.add(strobe);
 
-  // --- Straight black tonearm ----------------------------------------------
-  const redAccent = new MeshStandardMaterial({
-    color: 0xb3261f,
-    emissive: 0x4a0b08,
-    emissiveIntensity: 0.5,
-    roughness: 0.38,
-    metalness: 0.45,
-  });
+  // --- Straight black tonearm with red accents ----------------------------------------
   const armRig = createTonearm({
     style: 'straight',
     tubeMaterial: materials.charcoalMetal.clone(),
@@ -202,29 +375,7 @@ export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
   root.add(armRig.group);
   const tonearm = new TonearmAnimator(armRig);
 
-  const restPoint = stylusRestPosition();
-  const restPost = new Mesh(new CylinderGeometry(0.02, 0.026, 0.085, 16), materials.blackMetal);
-  restPost.position.set(restPoint.x, DECK_TOP + 0.0425, restPoint.z);
-  restPost.castShadow = true;
-  root.add(restPost);
-  const restCradle = new Mesh(new BoxGeometry(0.075, 0.012, 0.05), materials.blackMetal);
-  restCradle.position.set(restPoint.x, DECK_TOP + 0.088, restPoint.z);
-  restCradle.castShadow = true;
-  root.add(restCradle);
-
-  // --- Cold blue LCD --------------------------------------------------------
-  const display = new Group();
-  display.position.set(DISPLAY_POS.x, DISPLAY_POS.y, DISPLAY_POS.z);
-  display.rotation.x = DISPLAY_TILT;
-  const displayHousing = new Mesh(new BoxGeometry(0.52, 0.06, 0.24), materials.blackMetal);
-  displayHousing.castShadow = true;
-  displayHousing.receiveShadow = true;
-  const lcd = createCanvasPanel(512, 128, 0.47, 0.118, [0.86, 0.94, 1.02]);
-  lcd.mesh.position.y = 0.0315;
-  display.add(displayHousing, lcd.mesh);
-  root.add(display);
-
-  // --- Progress bar ---------------------------------------------------------
+  // --- Progress bar ---------------------------------------------------------------------
   const progressBar = createProgressBar({
     z: PROGRESS_Z,
     depth: 0.044,
@@ -237,7 +388,7 @@ export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
   progressHit.position.set(PROGRESS_CENTER_X, DECK_TOP + 0.05, PROGRESS_Z);
   root.add(progressHit);
 
-  // --- Keys, speed buttons, knob ---------------------------------------------
+  // --- Keys, speed buttons, knob ----------------------------------------------------------
   const pressRegistry = new PressRegistry();
   const refs = createBaseRefs(vinyl, progressBar);
   for (const mesh of armRig.interactive) {
@@ -281,6 +432,7 @@ export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
       round: true,
       radius: 0.044,
       baseMaterial: materials.blackPlastic,
+      ringMaterial: materials.chrome,
       capColor: '#17191c',
       textColor: '#dfe8f2',
       fontPx: 50,
@@ -294,8 +446,8 @@ export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
   const knob = createKnob({
     x: KNOB_POS.x,
     z: KNOB_POS.z,
-    radius: 0.1,
-    height: 0.066,
+    radius: KNOB_RADIUS,
+    height: 0.064,
     material: materials.blackPlastic,
     indicatorColor: 0xff4a3c,
     segments: 36,
@@ -303,19 +455,19 @@ export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
   root.add(knob.group);
   registerControl(refs, 'volume', knob.hit);
 
-  // --- START / STOP lever ----------------------------------------------------
-  const leverBase = new Mesh(new BoxGeometry(0.07, 0.014, 0.115), materials.blackMetal);
-  leverBase.position.set(LEVER_X, DECK_TOP + 0.007, KEY_ROW_Z);
-  leverBase.castShadow = true;
-  root.add(leverBase);
-
+  // --- START / STOP lever ------------------------------------------------------------------
   const leverPivot = new Group();
-  leverPivot.position.set(LEVER_X, DECK_TOP + 0.012, KEY_ROW_Z);
-  const leverArm = new Mesh(new BoxGeometry(0.036, 0.13, 0.034), materials.charcoalMetal.clone());
-  leverArm.position.y = 0.06;
+  leverPivot.position.set(LEVER_X, DECK_TOP + 0.012, 0.858);
+  const leverArmGeometry = createRoundedBox(0.034, 0.125, 0.03, 0.006, 3);
+  applyBoxUVs(leverArmGeometry, 0.25);
+  const leverArmMaterial = materials.charcoalMetal.clone();
+  const leverArm = new Mesh(leverArmGeometry, leverArmMaterial);
+  leverArm.position.y = 0.055;
   leverArm.castShadow = true;
-  const leverCap = new Mesh(new BoxGeometry(0.042, 0.022, 0.04), redAccent);
-  leverCap.position.y = 0.128;
+  leverArm.receiveShadow = true;
+  const leverCapGeometry = createRoundedBox(0.044, 0.024, 0.042, 0.008, 3);
+  const leverCap = new Mesh(leverCapGeometry, redAccent);
+  leverCap.position.y = 0.123;
   leverCap.castShadow = true;
   leverPivot.add(leverArm, leverCap);
   root.add(leverPivot);
@@ -325,20 +477,7 @@ export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
   root.add(leverHit);
   registerControl(refs, 'motor', leverHit);
 
-  // --- LEDs ------------------------------------------------------------------
-  const startLed = createLed(0xff3a2c, 0.016, 0.014);
-  startLed.mesh.position.set(LEVER_X, DECK_TOP + 0.008, 0.782);
-  const playLed = createLed(0x9fe0ff, 0.012, 0.012);
-  playLed.mesh.position.set(KEY_ROW_X['play-pause'], DECK_TOP + 0.007, 0.785);
-  const muteLed = createLed(0xff4a3c, 0.012, 0.012);
-  muteLed.mesh.position.set(KEY_ROW_X.mute, DECK_TOP + 0.007, 0.785);
-  const rpm33Led = createLed(0x8fd4ff, 0.012, 0.012);
-  rpm33Led.mesh.position.set(RPM_33_POS.x, DECK_TOP + 0.007, 0.785);
-  const rpm45Led = createLed(0x8fd4ff, 0.012, 0.012);
-  rpm45Led.mesh.position.set(RPM_45_POS.x, DECK_TOP + 0.007, 0.785);
-  const pilotLed = createLed(0xff4a3c, 0.015, 0.012);
-  pilotLed.mesh.position.set(0.875, DECK_TOP + 0.008, -0.78);
-
+  // --- LEDs ------------------------------------------------------------------------------------
   const leds = [startLed, playLed, muteLed, rpm33Led, rpm45Led, pilotLed];
   for (const led of leds) {
     root.add(led.mesh);
@@ -346,7 +485,7 @@ export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
   }
   setLed(pilotLed.material, true, 2.2);
 
-  // --- Animation -------------------------------------------------------------
+  // --- Animation ---------------------------------------------------------------------------------
   const motor = new PlatterMotor(2.6, 1.25);
   let leverAngle = -0.52;
   let leverPulse = 0;
@@ -361,16 +500,14 @@ export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
 
     // Stroboscope: the dots rotate with the platter, while their emission
     // pulses once per dot spacing so the pattern appears to freeze at speed.
-    if (strobeMaterial) {
-      const phase = positiveModulo((spin * STROBE_COUNT) / (Math.PI * 2), 1);
-      const flash = Math.pow(0.5 + 0.5 * Math.cos(phase * Math.PI * 2), 3);
-      if (view.reducedMotion) {
-        strobeMaterial.opacity = 0.72;
-      } else if (view.isPlaying) {
-        strobeMaterial.opacity = 0.34 + 0.62 * flash;
-      } else {
-        strobeMaterial.opacity = 0.5;
-      }
+    const phase = positiveModulo((spin * STROBE_COUNT) / (Math.PI * 2), 1);
+    const flash = Math.pow(0.5 + 0.5 * Math.cos(phase * Math.PI * 2), 3);
+    if (view.reducedMotion) {
+      strobeMaterial.opacity = 0.72;
+    } else if (view.isPlaying) {
+      strobeMaterial.opacity = 0.34 + 0.62 * flash;
+    } else {
+      strobeMaterial.opacity = 0.5;
     }
 
     knob.group.rotation.y = -volumeToKnobAngle(view.volume);
@@ -409,6 +546,8 @@ export function buildDjPlayer(materials: MaterialSet): PlayerBuild {
     ].join('|');
     if (lcdKey !== lastLcdKey) {
       lastLcdKey = lcdKey;
+      // The canvas is 1024×256; draw in the authored 512×128 coordinate space.
+      lcd.ctx.setTransform(2, 0, 0, 2, 0, 0);
       drawLcdScreen(lcd.ctx, 512, 128, view, LCD_PALETTE, 'VINYL DECK · DJ');
       lcd.texture.needsUpdate = true;
     }

@@ -72,6 +72,27 @@ export function createFoot(options: FootOptions): Group {
   return group;
 }
 
+/** Turned metal bezel that seats an LED or pilot lamp on the panel. */
+export function createLedBezel(material: Material, radius: number, height = 0.006): Mesh {
+  const bezel = new Mesh(
+    latheProfile(
+      [
+        [radius * 1.04, 0],
+        [radius * 1.22, 0],
+        [radius * 1.38, height * 0.34],
+        [radius * 1.32, height * 0.8],
+        [radius * 1.12, height],
+        [radius * 1.04, height * 0.86],
+      ],
+      32,
+    ),
+    material,
+  );
+  bezel.castShadow = true;
+  bezel.receiveShadow = true;
+  return bezel;
+}
+
 export interface ScrewOptions {
   x: number;
   y: number;
